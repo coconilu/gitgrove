@@ -316,6 +316,31 @@ impl PmStore {
             .map_err(|e| format!("回填 closed_at 失败: {e}"))?;
         Ok(())
     }
+
+    /// 为指定 GitHub 仓库的同步卡片补齐本地仓库路径（仅填充 repo_path 为空的卡片，不覆盖用户手动修改）。
+    /// 对 `#` 前的 `owner/repo` 做精确相等比较，避免 SQLite `LIKE` 将仓库名中的 `_` 当作通配符。
+    pub fn bind_repo_path_for_github_repo(
+        &self,
+        owner: &str,
+        repo: &str,
+        repo_path: &str,
+    ) -> Result<usize, String> {
+        if repo_path.trim().is_empty() {
+            return Ok(0);
+        }
+        let slug = format!("{owner}/{repo}");
+        self.conn
+            .execute(
+                "UPDATE items SET repo_path = ?1
+                 WHERE github_ref IS NOT NULL
+                   AND instr(github_ref, '#') > 1
+                   AND substr(github_ref, 1, instr(github_ref, '#') - 1) = ?2
+                   AND (repo_path IS NULL OR repo_path = '')
+                   AND deleted_at IS NULL",
+                params![repo_path, slug],
+            )
+            .map_err(|e| format!("绑定同步卡片仓库路径失败: {e}"))
+    }
 }
 
 impl From<crate::github::SyncIssue> for GithubIssueSnapshot {
@@ -712,6 +737,36 @@ mod tests {
         assert_eq!(snap.closed_at, parse_rfc3339_to_epoch("2026-08-11T00:00:00Z"));
     }
 
+    #[test]
+    fn bind_repo_path_backfills_only_target_repo_cards() {
+        let store = PmStore::open_memory();
+        sync1(&store, &[issue(1, "open"), issue(2, "open")], &[], &[]);
+        // 含下划线的仓库名（如 my_repo vs my-repo）：不得因 LIKE 通配符误绑
+        let empty_signals = SyncSignals {
+            linked_issues: HashSet::new(),
+            pr_referenced: HashSet::new(),
+        };
+        store
+            .sync_github("o", "my_repo", &[issue(8, "open")], &empty_signals)
+            .unwrap();
+        store
+            .sync_github("o", "my-repo", &[issue(9, "open")], &empty_signals)
+            .unwrap();
+        store
+            .bind_repo_path_for_github_repo("o", "my_repo", "C:/work/my_repo")
+            .unwrap();
+        let all = store.list_items(&ItemFilter::default()).unwrap();
+        let find_ref = |r: &str| {
+            all.iter()
+                .find(|i| i.github_ref.as_deref() == Some(r))
+                .unwrap()
+                .repo_path
+                .clone()
+        };
+        assert_eq!(find_ref("o/my_repo#8").as_deref(), Some("C:/work/my_repo"));
+        assert_eq!(find_ref("o/my-repo#9"), None);
+    }
+
     /// 真实网络冒烟（#[ignore]，本地手动跑；CI 不依赖外网/登录）：
     /// 复刻 pm_sync_github 的完整后端链路——ensure_token（本地存储 → gh CLI 兜底，
     /// 正是 #66 断掉的环节）→ 并行拉 issues+open PR → recent_issues 过滤 →
@@ -726,7 +781,6 @@ mod tests {
             token: Mutex::new(None),
             http: crate::github::Http::new(),
             has_project_scope: Mutex::new(None),
-            projects_v2_cache: Mutex::new(None),
             pm: Mutex::new(PmStore::open_memory()),
         };
         let token = crate::github::ensure_token(&state)

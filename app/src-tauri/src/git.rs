@@ -153,15 +153,37 @@ fn git_fallback_paths() -> Vec<String> {
     Vec::new() // Windows：Git 安装器写 PATH，GUI 与终端一致
 }
 
-/// 把 token 注入 https URL（x-access-token 形式；extraheader 在部分代理下会挂起 git）
+/// 把 token 注入 GitHub https URL（仅限 github.com 主机，绝不向第三方域名发送 GitHub 凭证）
 pub fn auth_url(url: &str, token: &str) -> String {
     if token.is_empty() {
         return url.to_string();
     }
-    if let Some(rest) = url.strip_prefix("https://") {
-        format!("https://x-access-token:{token}@{rest}")
+    if let Some(rest) = url.strip_prefix("https://github.com/") {
+        format!("https://x-access-token:{token}@github.com/{rest}")
     } else {
         url.to_string()
+    }
+}
+
+/// 单次 git 命令内存级 GitHub HTTPS 鉴权重写参数：
+/// 仅替换 `https://github.com/` 前缀（不追加多值 remote URL、不改写磁盘 .git/config、不向非 GitHub 主机或 SSH 远端泄露 token）
+pub fn github_auth_config_args(token: &str) -> Vec<String> {
+    if token.is_empty() {
+        Vec::new()
+    } else {
+        vec![
+            "-c".into(),
+            format!("url.https://x-access-token:{token}@github.com/.insteadOf=https://github.com/"),
+        ]
+    }
+}
+
+/// 脱敏命令错误消息中的 token（防止 git 报错把含 x-access-token 的 URL 回传给前端）
+pub fn redact_token(text: &str, token: &str) -> String {
+    if token.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(token, "***")
     }
 }
 
@@ -197,49 +219,64 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// 系统代理检测（git 不读 Windows IE 代理设置，需要显式注入 http.proxy）
-static SYSTEM_PROXY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+/// 系统代理检测（git 不读 Windows IE 代理设置，需要显式注入 http.proxy）。
+/// 使用 10 秒 TTL 缓存，兼顾高频 git 调用性能与运行期间用户动态开关代理。
+const SYSTEM_PROXY_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+static SYSTEM_PROXY: std::sync::Mutex<Option<(std::time::Instant, Option<String>)>> =
+    std::sync::Mutex::new(None);
 
-pub fn system_proxy() -> Option<String> {
-    SYSTEM_PROXY
-        .get_or_init(|| {
-            #[cfg(windows)]
-            {
-                const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-                let enabled = new_cmd("reg")
-                    .args(["query", KEY, "/v", "ProxyEnable"])
-                    .output()
-                    .ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).contains("0x1"))
-                    .unwrap_or(false);
-                if !enabled {
-                    return None;
-                }
-                let out = new_cmd("reg")
-                    .args(["query", KEY, "/v", "ProxyServer"])
-                    .output()
-                    .ok()?;
-                let text = String::from_utf8_lossy(&out.stdout);
-                for line in text.lines() {
-                    let line = line.trim();
-                    if line.starts_with("ProxyServer") {
-                        if let Some(server) = line.split_whitespace().last() {
-                            if server.contains(':') {
-                                return Some(format!("http://{server}"));
-                            }
-                        }
+fn detect_system_proxy() -> Option<String> {
+    #[cfg(windows)]
+    {
+        const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+        let enabled = new_cmd("reg")
+            .args(["query", KEY, "/v", "ProxyEnable"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("0x1"))
+            .unwrap_or(false);
+        if !enabled {
+            return None;
+        }
+        let out = new_cmd("reg")
+            .args(["query", KEY, "/v", "ProxyServer"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with("ProxyServer") {
+                if let Some(server) = line.split_whitespace().last() {
+                    if server.contains(':') {
+                        return Some(format!("http://{server}"));
                     }
                 }
-                None
             }
-            #[cfg(not(windows))]
-            {
-                std::env::var("HTTPS_PROXY")
-                    .or_else(|_| std::env::var("https_proxy"))
-                    .ok()
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var("HTTPS_PROXY")
+            .or_else(|_| std::env::var("https_proxy"))
+            .ok()
+    }
+}
+
+pub fn system_proxy() -> Option<String> {
+    let now = std::time::Instant::now();
+    if let Ok(guard) = SYSTEM_PROXY.lock() {
+        if let Some((stamped, ref cached)) = *guard {
+            if now.duration_since(stamped) < SYSTEM_PROXY_TTL {
+                return cached.clone();
             }
-        })
-        .clone()
+        }
+    }
+    let detected = detect_system_proxy();
+    if let Ok(mut guard) = SYSTEM_PROXY.lock() {
+        *guard = Some((now, detected.clone()));
+    }
+    detected
 }
 
 /// 需要联网的 git 命令（clone/fetch/push）附带的 -c 参数
@@ -395,6 +432,58 @@ pub fn ahead_behind(path: &Path) -> (u32, u32) {
     (a, b)
 }
 
+/// 一次性读取指定本地分支集合的 ahead/behind，避免对每个 worktree 串行调 rev-list，也不遍历未检出的历史分支
+pub fn branch_tracks(repo: &Path, branches: &[String]) -> std::collections::HashMap<String, (u32, u32)> {
+    let mut map = std::collections::HashMap::new();
+    let refs: Vec<String> = branches
+        .iter()
+        .filter(|b| !b.is_empty())
+        .map(|b| format!("refs/heads/{b}"))
+        .collect();
+    if refs.is_empty() {
+        return map;
+    }
+    let mut args = vec![
+        "for-each-ref",
+        "--format=%(refname:strip=2)%09%(upstream:track)",
+    ];
+    args.extend(refs.iter().map(|s| s.as_str()));
+    let Ok(out) = run_in_c_locale(repo, &args) else {
+        return map;
+    };
+    for line in out.lines() {
+        let Some((name, track)) = line.split_once('\t') else {
+            continue;
+        };
+        let ahead = extract_num(track, "ahead ").unwrap_or(0);
+        let behind = extract_num(track, "behind ").unwrap_or(0);
+        map.insert(name.to_string(), (ahead, behind));
+    }
+    map
+}
+
+fn run_in_c_locale(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut c = new_cmd("git");
+    c.args(args)
+        .current_dir(dir)
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .env("LANGUAGE", "C")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = c.output().map_err(|e| format!("无法启动 git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            format!("git {} 退出码 {:?}", args.join(" "), out.status.code())
+        } else {
+            err
+        })
+    }
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchInfo {
@@ -410,7 +499,7 @@ pub struct BranchInfo {
 /// 本地 + 远程分支列表（含 upstream track）
 pub fn branches(repo: &Path) -> Result<Vec<BranchInfo>, String> {
     let fmt = "%(refname)%09%(upstream:track)%09%(committerdate:unix)%09%(objectname:short)%09%(contents:subject)";
-    let out = run_in(repo, &["for-each-ref", &format!("--format={fmt}"), "refs/heads", "refs/remotes"])?;
+    let out = run_in_c_locale(repo, &["for-each-ref", &format!("--format={fmt}"), "refs/heads", "refs/remotes"])?;
     let mut list = Vec::new();
     for line in out.lines() {
         let cols: Vec<&str> = line.split('\t').collect();

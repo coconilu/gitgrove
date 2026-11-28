@@ -43,6 +43,11 @@ import {
 
 export type PmView = "board" | "milestones";
 
+// pm.sqlite3 是全局库：三类本地数据共用统一 SWR 缓存键，避免跨项目切换时看到陈旧缓存快照
+const ITEMS_KEY = "pm:items";
+const MILESTONES_KEY = "pm:milestones";
+const STATUSES_KEY = "pm:statuses";
+
 function initialPmSwr<T>(key: string): SwrState<T> {
 	const cached = peekSwr<T>(key);
 	return cached !== undefined
@@ -87,20 +92,16 @@ export default function PmPanel({ p }: { p: Project }) {
 	const toast = useStore((s) => s.toast);
 	const openDialog = useStore((s) => s.openDialog);
 	const [view, setView] = useState<PmView>("board");
-	// 三类本地数据的缓存键，按 projectId 隔离（与 ProjectDetail 的 p.id + ":xxx" 同约定）
-	const itemsKey = p.id + ":pm:items";
-	const milestonesKey = p.id + ":pm:milestones";
-	const statusesKey = p.id + ":pm:statuses";
 	// 初始 state 直接从模块级缓存播种：缓存命中时首个 commit 就是数据，
 	// 不再先画一帧整屏 loading（PmPanel 随项目/页签重挂载，播种即最新快照）
 	const [items, setItems] = useState<PmItem[] | null>(
-		() => peekSwr<PmItem[]>(itemsKey) ?? null,
+		() => peekSwr<PmItem[]>(ITEMS_KEY) ?? null,
 	);
 	const [milestones, setMilestones] = useState<PmMilestoneWithStats[] | null>(
-		() => peekSwr<PmMilestoneWithStats[]>(milestonesKey) ?? null,
+		() => peekSwr<PmMilestoneWithStats[]>(MILESTONES_KEY) ?? null,
 	);
 	const [statuses, setStatuses] = useState<PmStatusDef[]>(
-		() => peekSwr<PmStatusDef[]>(statusesKey) ?? DEFAULT_STATUSES,
+		() => peekSwr<PmStatusDef[]>(STATUSES_KEY) ?? DEFAULT_STATUSES,
 	);
 	const [filter, setFilter] = useState<BoardFilter>(EMPTY_FILTER);
 	const [itemDialog, setItemDialog] = useState<{
@@ -142,21 +143,21 @@ export default function PmPanel({ p }: { p: Project }) {
 		}
 	}, []);
 
-	// 三类本地数据各自接 swrFetch，键按 projectId 隔离
+	// 三类本地数据各自接 swrFetch
 	const itemsStatus = usePmSwr(
-		itemsKey,
+		ITEMS_KEY,
 		() => api.pmListItems(null),
 		applyItems,
 		revision,
 	);
 	const milestonesStatus = usePmSwr(
-		milestonesKey,
+		MILESTONES_KEY,
 		() => api.pmListMilestones(),
 		applyMilestones,
 		revision,
 	);
 	const statusesStatus = usePmSwr(
-		statusesKey,
+		STATUSES_KEY,
 		loadStatuses,
 		applyStatuses,
 		revision,
@@ -164,15 +165,15 @@ export default function PmPanel({ p }: { p: Project }) {
 
 	// 本地乐观变更镜像进模块级缓存：切走页签再回来立即看到最新内容（含未同步变更）
 	useEffect(() => {
-		if (items) pokeSwr(itemsKey, items);
-	}, [itemsKey, items]);
+		if (items) pokeSwr(ITEMS_KEY, items);
+	}, [items]);
 	useEffect(() => {
-		if (milestones) pokeSwr(milestonesKey, milestones);
-	}, [milestonesKey, milestones]);
+		if (milestones) pokeSwr(MILESTONES_KEY, milestones);
+	}, [milestones]);
 	useEffect(() => {
 		// 首次加载完成前只有回退默认列，不写入缓存
-		if (!statusesStatus.loading) pokeSwr(statusesKey, statuses);
-	}, [statusesKey, statusesStatus.loading, statuses]);
+		if (!statusesStatus.loading) pokeSwr(STATUSES_KEY, statuses);
+	}, [statusesStatus.loading, statuses]);
 
 	/** GitHub 同步后台执行：失败/超时以常驻横幅展示并可重试（只弹 toast 用户
 	 * 会错过，#66 的看板全空就是这么来的）；成功有变更时 toast + 静默重载；
@@ -193,7 +194,8 @@ export default function PmPanel({ p }: { p: Project }) {
 		);
 	}, [p.id, reloadLocal, toast]);
 
-	const hasGithub = p.providerIdentity?.provider === "github";
+	const loggedIn = useStore((s) => Boolean(s.auth?.loggedIn));
+	const hasGithub = p.providerIdentity?.provider === "github" && loggedIn;
 	useEffect(() => {
 		// 本地数据由 SWR 先行渲染（缓存命中立显、无缓存走 SQLite 毫秒级）；
 		// 同步 fire-and-forget，完成/失败/悬挂都不阻塞
@@ -229,7 +231,7 @@ export default function PmPanel({ p }: { p: Project }) {
 				.then(setMilestones)
 				.catch(() => {});
 			toast("任务已创建");
-		}, [itemsKey, milestonesKey]);
+		}, [ITEMS_KEY, MILESTONES_KEY]);
 	const updateItem = (item: PmItem) =>
 		runMutate(async () => {
 			const updated = await api.pmUpdateItem(item);
@@ -241,7 +243,7 @@ export default function PmPanel({ p }: { p: Project }) {
 				.then(setMilestones)
 				.catch(() => {});
 			toast("任务已保存");
-		}, [itemsKey, milestonesKey]);
+		}, [ITEMS_KEY, MILESTONES_KEY]);
 	const deleteItem = (item: PmItem) =>
 		runMutate(async () => {
 			await api.pmDeleteItem(item.id);
@@ -251,7 +253,7 @@ export default function PmPanel({ p }: { p: Project }) {
 				.then(setMilestones)
 				.catch(() => {});
 			toast("任务已删除");
-		}, [itemsKey, milestonesKey]);
+		}, [ITEMS_KEY, MILESTONES_KEY]);
 	/** 拖拽流转：乐观更新，服务端返回的权威 order 再回填；作废 + 在途暂扣保证
 	 * 期间的整表刷新不覆盖拖拽中的乐观顺序（#77）。
 	 * GitHub 卡片跨进/跨出 done 列时先回写 issue（close/reopen，见 performMove）：
@@ -311,7 +313,7 @@ export default function PmPanel({ p }: { p: Project }) {
 				.pmListMilestones()
 				.then(setMilestones)
 				.catch(() => {});
-		}, [itemsKey, milestonesKey]);
+		}, [ITEMS_KEY, MILESTONES_KEY]);
 
 	// ---- milestone 变更 ----
 	const saveMilestone = (
@@ -341,7 +343,7 @@ export default function PmPanel({ p }: { p: Project }) {
 				setMilestones(await api.pmListMilestones());
 				toast("里程碑已创建");
 			}
-		}, [milestonesKey]);
+		}, [MILESTONES_KEY]);
 	const deleteMilestone = (m: PmMilestoneWithStats) =>
 		openDialog({
 			kind: "confirm",
@@ -360,7 +362,7 @@ export default function PmPanel({ p }: { p: Project }) {
 						),
 					);
 					toast("里程碑已删除");
-				}, [milestonesKey, itemsKey]),
+				}, [MILESTONES_KEY, ITEMS_KEY]),
 		});
 
 	const saveStatuses = (next: PmStatusDef[]) =>
@@ -370,7 +372,7 @@ export default function PmPanel({ p }: { p: Project }) {
 			// 列定义变化影响任务归属（删列会把 item 归到第一列，同时改写 items 表），
 			// 结束后 reloadLocal 整表收口
 			toast("看板列已更新");
-		}, [statusesKey, itemsKey]);
+		}, [STATUSES_KEY, ITEMS_KEY]);
 
 	const filtered = useMemo(
 		() => filterItems(items ?? [], filter),

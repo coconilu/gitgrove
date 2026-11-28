@@ -1,0 +1,5 @@
+.promo/
+.tower/
+*.raw
+*.local
+.DS_Store

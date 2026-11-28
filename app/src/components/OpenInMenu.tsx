@@ -13,6 +13,8 @@ type Destination =
 	| "explorer"
 	| "github";
 const labels: Record<Destination, string> = {
+	antigravity: "Antigravity",
+	agy: "Antigravity CLI",
 	codex: "Codex",
 	kimi: "Kimi Code",
 	kimidesktop: "Kimi Code Desktop",
@@ -36,6 +38,20 @@ function supportsAgents() {
 	return supportRequest;
 }
 
+type InstalledTools = {
+	antigravity: boolean;
+	agy: boolean;
+	kimiDesktop: boolean;
+};
+async function detectInstalledTools(): Promise<InstalledTools> {
+	const [antigravity, agy, kimiDesktop] = await Promise.all([
+		api.antigravityInstalled(),
+		api.agyInstalled(),
+		api.kimiDesktopInstalled(),
+	]);
+	return { antigravity, agy, kimiDesktop };
+}
+
 export function OpenInMenu({
 	path,
 	githubUrl,
@@ -46,9 +62,7 @@ export function OpenInMenu({
 	const target = useOpening((s) => s.target);
 	const [open, setOpen] = useState(false);
 	const [supported, setSupported] = useState<api.AgentOpenSupport | null>(null);
-	const [desktopInstalled, setDesktopInstalled] = useState<boolean | null>(
-		null,
-	);
+	const [installed, setInstalled] = useState<InstalledTools | null>(null);
 	const [error, setError] = useState("");
 	const container = useRef<HTMLDivElement>(null);
 	const trigger = useRef<HTMLButtonElement>(null);
@@ -62,12 +76,12 @@ export function OpenInMenu({
 		setError("");
 		let cancelled = false;
 		// 每次展开重新检查安装状态，安装/移动应用后无需重启 GitGrove。
-		setDesktopInstalled(null);
-		void Promise.all([supportsAgents(), api.kimiDesktopInstalled()]).then(
-			([agents, installed]) => {
+		setInstalled(null);
+		void Promise.all([supportsAgents(), detectInstalledTools()]).then(
+			([agents, tools]) => {
 				if (cancelled) return;
 				setSupported(agents);
-				setDesktopInstalled(installed);
+				setInstalled(tools);
 			},
 			() => !cancelled && setError("无法检查工具支持，请关闭菜单后重试。"),
 		);
@@ -142,30 +156,51 @@ export function OpenInMenu({
 				>
 					{(Object.keys(labels) as Destination[])
 						.filter((destination) => destination !== "github" || githubUrl)
-						.map((destination) => (
-							<button
-								key={destination}
-								disabled={
-									target !== null ||
-									((destination === "codex" ||
-										destination === "kimi" ||
-										destination === "kimidesktop" ||
-										destination === "dsh") &&
-										supported?.[destination] !== true) ||
-									(destination === "kimidesktop" && desktopInstalled !== true)
-								}
-								onClick={() => void launch(destination)}
-							>
-								在 {labels[destination]} 中打开
-							</button>
-						))}
+						.map((destination) => {
+							const isAgent =
+								destination === "antigravity" ||
+								destination === "agy" ||
+								destination === "codex" ||
+								destination === "kimi" ||
+								destination === "kimidesktop" ||
+								destination === "dsh";
+							const missing =
+								isAgent &&
+								supported?.[destination] === true &&
+								installed !== null &&
+								((destination === "antigravity" && !installed.antigravity) ||
+									(destination === "agy" && !installed.agy) ||
+									(destination === "kimidesktop" && !installed.kimiDesktop));
+							return (
+								<button
+									key={destination}
+									disabled={
+										target !== null ||
+										(isAgent && supported?.[destination] !== true) ||
+										missing ||
+										((destination === "antigravity" ||
+											destination === "agy" ||
+											destination === "kimidesktop") &&
+											installed === null)
+									}
+									title={
+										missing
+											? `未检测到 ${labels[destination]}，安装后重新打开此菜单即可使用`
+											: undefined
+									}
+									onClick={() => void launch(destination)}
+								>
+									在 {labels[destination]} 中打开
+								</button>
+							);
+						})}
 					{unsupported.length > 0 && (
 						<p className="muted">
 							当前平台暂不支持：
 							{unsupported.map((agent) => labels[agent]).join(" / ")}。
 						</p>
 					)}
-					{supported?.kimidesktop && desktopInstalled === false && (
+					{supported?.kimidesktop && installed?.kimiDesktop === false && (
 						<p className="muted">
 							未检测到 Kimi Code Desktop，安装后重新打开此菜单即可使用。
 						</p>

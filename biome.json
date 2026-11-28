@@ -11,6 +11,8 @@
 			"!app/src-tauri",
 			"!app/node_modules",
 			"!app/dist",
+			"!.promo",
+			"!.tower",
 			"!.shots",
 			"!prototype.html"
 		]

@@ -27,6 +27,8 @@ static OPEN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
+    Antigravity,
+    Agy,
     Codex,
     Kimi,
     KimiDesktop,
@@ -35,6 +37,8 @@ pub enum Agent {
 
 #[derive(Serialize)]
 pub struct AgentOpenSupport {
+    antigravity: bool,
+    agy: bool,
     codex: bool,
     kimi: bool,
     kimidesktop: bool,
@@ -44,6 +48,8 @@ pub struct AgentOpenSupport {
 impl AgentOpenSupport {
     fn supports(&self, agent: Agent) -> bool {
         match agent {
+            Agent::Antigravity => self.antigravity,
+            Agent::Agy => self.agy,
             Agent::Codex => self.codex,
             Agent::Kimi => self.kimi,
             Agent::KimiDesktop => self.kimidesktop,
@@ -55,11 +61,23 @@ impl AgentOpenSupport {
 #[tauri::command]
 pub fn agent_open_support() -> AgentOpenSupport {
     AgentOpenSupport {
+        antigravity: cfg!(windows),
+        agy: cfg!(windows),
         codex: cfg!(any(windows, target_os = "macos")),
         kimi: cfg!(windows),
         kimidesktop: cfg!(any(windows, target_os = "macos")),
         dsh: cfg!(windows),
     }
+}
+
+#[tauri::command]
+pub fn antigravity_installed() -> bool {
+    antigravity_executable().is_ok()
+}
+
+#[tauri::command]
+pub fn agy_installed() -> bool {
+    agy_executable().is_ok()
 }
 
 #[tauri::command]
@@ -117,6 +135,8 @@ fn open_gui_url(url: &Url, agent: Agent) -> Result<(), String> {
             return Ok(());
         }
         return Err(match agent {
+            Agent::Antigravity => "无法打开 Antigravity：请确认已安装桌面应用后重试。".to_string(),
+            Agent::Agy => "无法打开 Antigravity CLI：请确认已安装 agy 后重试。".to_string(),
             Agent::Codex => "无法打开 Codex：请安装或修复 Codex 桌面应用，确认 Windows 已注册 codex 协议后重试。".to_string(),
             Agent::Kimi => "工作区已登记，但浏览器未能打开。请检查 Windows 默认浏览器，然后重试。".to_string(),
             Agent::KimiDesktop => "无法打开 Kimi Code Desktop：请确认已安装后重试。".to_string(),
@@ -133,6 +153,116 @@ fn open_gui_url(url: &Url, agent: Agent) -> Result<(), String> {
         let _ = (url, agent);
         Err("当前平台暂不支持此 Web 或协议入口。".into())
     }
+}
+
+#[cfg(windows)]
+fn antigravity_registered_exe() -> Option<PathBuf> {
+    let command = registry_default_string(r"Software\Classes\antigravity\shell\open\command")?;
+    let exe = command_line_executable(&command)?;
+    Path::new(&exe).is_file().then(|| PathBuf::from(exe))
+}
+
+fn antigravity_candidates(
+    windows_layout: bool,
+    localappdata: Option<PathBuf>,
+    program_files: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    if !windows_layout {
+        return Vec::new();
+    }
+    let mut candidates = Vec::new();
+    if let Some(local) = &localappdata {
+        candidates.push(local.join(r"Programs\antigravity\Antigravity.exe"));
+        candidates.push(local.join(r"Programs\Antigravity IDE\Antigravity IDE.exe"));
+    }
+    if let Some(pf) = &program_files {
+        candidates.push(pf.join(r"Antigravity\Antigravity.exe"));
+        candidates.push(pf.join(r"Antigravity IDE\Antigravity IDE.exe"));
+    }
+    candidates
+}
+
+fn antigravity_executable() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    if let Some(exe) = antigravity_registered_exe() {
+        return Ok(exe);
+    }
+    let localappdata = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    antigravity_candidates(cfg!(windows), localappdata, program_files)
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| "未找到 Antigravity。请安装 Antigravity 桌面版或 Antigravity IDE 后重试。".into())
+}
+
+// Antigravity 2.0 桌面端（Hub 形态，含 resources/bin/language_server.exe）的
+// second-instance 只消费 antigravity:// 深链接与 --ssh-host，不解析位置目录参数；
+// Antigravity IDE（基于 VS Code）则直接接收目录作为位置参数打开工作区。
+fn is_antigravity_hub_app(executable: &Path) -> bool {
+    let Some(dir) = executable.parent() else {
+        return false;
+    };
+    dir.join("resources/bin/language_server.exe").is_file()
+        || dir.join("resources/bin/language_server").is_file()
+}
+
+fn antigravity_command(executable: &Path, target: &Path, hub_mode: bool) -> Command {
+    let mut command = git::new_cmd(&executable.to_string_lossy());
+    command.env_remove("ELECTRON_RUN_AS_NODE");
+    if hub_mode {
+        // 直接把协议 URL 传给可执行文件，不依赖注册表协议关联是否完好；
+        // 已运行实例经 Electron 单实例锁聚焦并切到新建会话主页。
+        command.arg("antigravity://open");
+    } else {
+        command.arg(target);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+fn agy_candidates(
+    windows_layout: bool,
+    localappdata: Option<PathBuf>,
+    home: PathBuf,
+    path_dirs: Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let bin_name = if windows_layout { "agy.exe" } else { "agy" };
+    if windows_layout {
+        if let Some(local) = localappdata {
+            candidates.push(local.join("agy/bin").join(bin_name));
+        }
+    }
+    for dir in path_dirs {
+        candidates.push(dir.join(bin_name));
+    }
+    candidates.push(home.join(".gemini/antigravity-cli/bin").join(bin_name));
+    if !windows_layout {
+        candidates.push(home.join(".local/bin/agy"));
+    }
+    candidates
+}
+
+fn agy_executable() -> Result<PathBuf, String> {
+    let localappdata = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        None
+    };
+    let path_dirs = std::env::var_os("PATH")
+        .map(|p| {
+            std::env::split_paths(&p)
+                .filter(|p| p.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default();
+    agy_candidates(cfg!(windows), localappdata, git::home_dir(), path_dirs)
+        .into_iter()
+        .find(|p| git::executable_file(p))
+        .ok_or_else(|| "未找到 Antigravity CLI (agy)。请安装 agy 后重试。".into())
 }
 
 // Kimi Code Desktop 的 exe 定位：优先读 kimi-code 协议注册表命令（安装包注册
@@ -1257,7 +1387,7 @@ pub struct OpenReceipt {
 #[tauri::command]
 pub async fn open_in_agent(path: String, agent: Agent) -> Result<OpenReceipt, String> {
     if !agent_open_support().supports(agent) {
-        return Err("当前平台暂不支持此工具入口。Codex / Kimi Code Desktop 支持 Windows 和 macOS；Kimi Code Web / DSH 暂仅支持 Windows。".into());
+        return Err("当前平台暂不支持此工具入口。Codex / Kimi Code Desktop 支持 Windows 和 macOS；Antigravity / Kimi Code Web / DSH 暂仅支持 Windows。".into());
     }
     // A backend guard also protects multiple windows and callers bypassing the UI.
     let _guard = OPEN_LOCK
@@ -1265,6 +1395,34 @@ pub async fn open_in_agent(path: String, agent: Agent) -> Result<OpenReceipt, St
         .map_err(|_| "正在打开工具，请等待当前操作完成。")?;
     let target = target_directory(&path)?;
     match agent {
+        Agent::Antigravity => {
+            let executable = antigravity_executable()?;
+            let hub_mode = is_antigravity_hub_app(&executable);
+            let mut child = antigravity_command(&executable, &target, hub_mode)
+                .spawn()
+                .map_err(|_| "Antigravity 启动失败，请检查安装后重试。")?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            Ok(OpenReceipt {
+                message: if hub_mode {
+                    "已唤起 Antigravity 桌面端；首次使用该目录请在左侧 Projects 中选择或添加。"
+                } else {
+                    "已向 Antigravity IDE 发送打开请求，请在窗口中确认工作区。"
+                },
+            })
+        }
+        Agent::Agy => {
+            let executable = agy_executable()?;
+            #[cfg(windows)]
+            crate::launch::spawn_console_in_dir(&executable, "", &target)
+                .map_err(|e| format!("Antigravity CLI 启动失败: {e}"))?;
+            #[cfg(not(windows))]
+            let _ = executable;
+            Ok(OpenReceipt {
+                message: "已在目标目录启动 Antigravity CLI (agy) 终端会话。",
+            })
+        }
         Agent::Codex => {
             #[cfg(target_os = "macos")]
             run_macos_open(

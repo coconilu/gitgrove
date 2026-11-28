@@ -525,7 +525,6 @@ pub async fn login_pat(state: State<'_, AppState>, token: String) -> Result<Auth
     token_store::set(&token)?;
     *state.token.lock().unwrap() = Some(token);
     *state.has_project_scope.lock().unwrap() = me.has_project_scope;
-    *state.projects_v2_cache.lock().unwrap() = None;
     Ok(me)
 }
 
@@ -533,7 +532,6 @@ pub async fn login_pat(state: State<'_, AppState>, token: String) -> Result<Auth
 pub async fn logout(state: State<'_, AppState>) -> Result<(), String> {
     *state.token.lock().unwrap() = None;
     *state.has_project_scope.lock().unwrap() = None;
-    *state.projects_v2_cache.lock().unwrap() = None;
     token_store::delete();
     Ok(())
 }
@@ -1068,7 +1066,6 @@ mod workflow_tests {
             token: Mutex::new(Some("mem-token".into())),
             http: Http::new(),
             has_project_scope: Mutex::new(None),
-            projects_v2_cache: Mutex::new(None),
             pm: Mutex::new(crate::pm::store::PmStore::open_memory()),
         };
         assert_eq!(ensure_token(&state).unwrap(), "mem-token");
@@ -1158,7 +1155,6 @@ mod workflow_tests {
             token: Mutex::new(None),
             http: Http::new(),
             has_project_scope: Mutex::new(None),
-            projects_v2_cache: Mutex::new(None),
             pm: Mutex::new(PmStore::open_memory()),
         };
 

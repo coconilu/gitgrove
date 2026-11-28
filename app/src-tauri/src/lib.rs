@@ -19,9 +19,6 @@ pub struct AppState {
     pub http: github::Http,
     /// 当前 token 是否具备 project scope（None = 未探测/无法判断），登录与 auth_status 时记录
     pub has_project_scope: Mutex<Option<bool>>,
-    /// Projects V2 后端已退役（自研 PM 模块替代）。github.rs 登录/登出时仍会清空此槽位，
-    /// 保留占位避免跨 scope 改动；P2 GitHub 互通若需 items 缓存可复用
-    pub projects_v2_cache: Mutex<Option<()>>,
     /// 自研 PM 数据层（SQLite，app 数据目录 pm.sqlite3）
     pub pm: Mutex<pm::store::PmStore>,
 }
@@ -97,7 +94,6 @@ pub fn run() {
             token: Mutex::new(None),
             http: github::Http::new(),
             has_project_scope: Mutex::new(None),
-            projects_v2_cache: Mutex::new(None),
             pm: Mutex::new(pm_store),
         })
         .setup(|app| {
@@ -171,6 +167,8 @@ pub fn run() {
             launch::save_launch_preferences,
             launch::discover_launch_apps,
             agents::agent_open_support,
+            agents::antigravity_installed,
+            agents::agy_installed,
             agents::kimi_desktop_installed,
             agents::open_in_agent,
             fsx::reveal_in_explorer,

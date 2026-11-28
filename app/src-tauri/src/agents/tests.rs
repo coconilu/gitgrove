@@ -619,6 +619,81 @@ fn kimi_desktop_candidates_cover_machine_and_user_installs() {
 }
 
 #[test]
+fn antigravity_candidates_and_commands_cover_hub_and_ide_modes() {
+    let candidates = antigravity_candidates(
+        true,
+        Some(PathBuf::from(r"C:\Users\u\AppData\Local")),
+        Some(PathBuf::from(r"C:\Program Files")),
+    );
+    assert_eq!(
+        candidates,
+        [
+            PathBuf::from(r"C:\Users\u\AppData\Local\Programs\antigravity\Antigravity.exe"),
+            PathBuf::from(
+                r"C:\Users\u\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe"
+            ),
+            PathBuf::from(r"C:\Program Files\Antigravity\Antigravity.exe"),
+            PathBuf::from(r"C:\Program Files\Antigravity IDE\Antigravity IDE.exe"),
+        ]
+    );
+    assert!(antigravity_candidates(false, None, None).is_empty());
+
+    let scratch = Scratch::new();
+    let target = scratch.0.join("项目 & space %PATH%; $val");
+    std::fs::create_dir_all(&target).unwrap();
+
+    // Hub 2.0 形态：存在 resources/bin/language_server.exe，传 antigravity://open
+    let hub_dir = scratch.0.join("hub");
+    let hub_exe = hub_dir.join("Antigravity.exe");
+    std::fs::create_dir_all(hub_dir.join("resources/bin")).unwrap();
+    std::fs::write(&hub_exe, "").unwrap();
+    assert!(!is_antigravity_hub_app(&hub_exe));
+    std::fs::write(hub_dir.join("resources/bin/language_server.exe"), "").unwrap();
+    assert!(is_antigravity_hub_app(&hub_exe));
+
+    let hub_cmd = antigravity_command(&hub_exe, &target, true);
+    assert_eq!(hub_cmd.get_program(), hub_exe.as_os_str());
+    assert_eq!(
+        hub_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+        ["antigravity://open"]
+    );
+    assert!(hub_cmd
+        .get_envs()
+        .any(|(k, v)| k == "ELECTRON_RUN_AS_NODE" && v.is_none()));
+
+    // Antigravity IDE 形态：直接把目录作为独立参数传递，不经过 shell
+    let ide_cmd = antigravity_command(&hub_exe, &target, false);
+    assert_eq!(
+        ide_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+        [target.to_string_lossy().into_owned()]
+    );
+}
+
+#[test]
+fn agy_candidates_order_default_install_path_and_cli_cache() {
+    let candidates = agy_candidates(
+        true,
+        Some(PathBuf::from(r"C:\Users\u\AppData\Local")),
+        PathBuf::from(r"C:\Users\u"),
+        vec![PathBuf::from(r"C:\Tools\bin")],
+    );
+    assert_eq!(
+        candidates,
+        [
+            PathBuf::from(r"C:\Users\u\AppData\Local\agy\bin\agy.exe"),
+            PathBuf::from(r"C:\Tools\bin\agy.exe"),
+            PathBuf::from(r"C:\Users\u\.gemini\antigravity-cli\bin\agy.exe"),
+        ]
+    );
+}
+
+#[test]
 fn server_start_uses_individual_arguments_and_neutral_cwd() {
     let home = Path::new(r"C:\Users\test\Kimi 空格 & #");
     let exe = Path::new(r"C:\Programs\Kimi Code\kimi.exe");
@@ -1371,11 +1446,15 @@ async fn desktop_open() {
     let path = std::env::var("GITGROVE_AGENT_TARGET")
         .expect("set GITGROVE_AGENT_TARGET to an existing absolute directory");
     let agent = match std::env::var("GITGROVE_AGENT_TOOL").as_deref() {
+        Ok("antigravity") => Agent::Antigravity,
+        Ok("agy") => Agent::Agy,
         Ok("codex") => Agent::Codex,
         Ok("kimi") => Agent::Kimi,
         Ok("kimidesktop") => Agent::KimiDesktop,
         Ok("dsh") => Agent::Dsh,
-        _ => panic!("set GITGROVE_AGENT_TOOL=codex, kimi, kimidesktop or dsh"),
+        _ => panic!(
+            "set GITGROVE_AGENT_TOOL=antigravity, agy, codex, kimi, kimidesktop or dsh"
+        ),
     };
     let receipt = open_in_agent(path, agent).await.unwrap();
     println!("{}", receipt.message);

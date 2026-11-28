@@ -156,10 +156,19 @@ export const openInTerminal = (path: string) =>
 	invoke<void>("open_in_terminal", { path });
 export const openInZcode = (path: string) =>
 	invoke<void>("open_in_zcode", { path });
-export type AgentDestination = "codex" | "kimi" | "kimidesktop" | "dsh";
+export type AgentDestination =
+	| "antigravity"
+	| "agy"
+	| "codex"
+	| "kimi"
+	| "kimidesktop"
+	| "dsh";
 export type AgentOpenSupport = Record<AgentDestination, boolean>;
 export const agentOpenSupport = () =>
 	invoke<AgentOpenSupport>("agent_open_support");
+export const antigravityInstalled = () =>
+	invoke<boolean>("antigravity_installed");
+export const agyInstalled = () => invoke<boolean>("agy_installed");
 export const kimiDesktopInstalled = () =>
 	invoke<boolean>("kimi_desktop_installed");
 export const openInAgent = (path: string, agent: AgentDestination) =>

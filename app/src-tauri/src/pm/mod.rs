@@ -182,9 +182,9 @@ pub async fn pm_sync_github(
         issues.into_iter().map(sync::GithubIssueSnapshot::from).collect(),
         store::now_ts(),
     );
-    state
-        .pm
-        .lock()
-        .unwrap()
-        .sync_github(&identity.owner, &identity.repo, &snapshots, &signals)
+    let store = state.pm.lock().unwrap();
+    let mut res = store.sync_github(&identity.owner, &identity.repo, &snapshots, &signals)?;
+    let bound = store.bind_repo_path_for_github_repo(&identity.owner, &identity.repo, &sp.local_path)?;
+    res.updated += bound;
+    Ok(res)
 }

@@ -7,7 +7,7 @@ import { ExternalLink } from "./ProjectDetail";
 const NEW_TOKEN_URL =
 	"https://github.com/settings/tokens/new?scopes=repo,workflow&description=GitGrove";
 
-export default function LoginScreen() {
+export default function LoginScreen({ onSkip }: { onSkip?: () => void }) {
 	const { reloadAuth, toast } = useStore();
 	const [pat, setPat] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -95,6 +95,17 @@ export default function LoginScreen() {
 				>
 					使用 PAT 登录
 				</button>
+				{onSkip && (
+					<button
+						type="button"
+						className="btn"
+						style={{ width: "100%", padding: 8, marginTop: 10 }}
+						disabled={busy}
+						onClick={onSkip}
+					>
+						暂不登录，管理本地项目
+					</button>
+				)}
 			</div>
 		</div>
 	);

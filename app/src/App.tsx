@@ -35,6 +35,7 @@ export default function App() {
 		refreshProjects,
 	} = useStore();
 	const [settingsOpen, setSettingsOpen] = useState(false);
+	const [localMode, setLocalMode] = useState(false);
 
 	useEffect(() => {
 		init();
@@ -76,10 +77,15 @@ export default function App() {
 			</div>
 		);
 
-	if (!auth?.loggedIn)
+	if (!auth?.loggedIn && !localMode && projects.length === 0)
 		return (
 			<div className="app">
-				<LoginScreen />
+				<LoginScreen
+					onSkip={() => {
+						setLocalMode(true);
+						useStore.getState().setView("projects");
+					}}
+				/>
 				<IconButton
 					label="打开设置"
 					icon={Settings}

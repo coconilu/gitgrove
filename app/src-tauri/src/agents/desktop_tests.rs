@@ -9,7 +9,7 @@ fn desktop_support_does_not_enable_web_adapters() {
             cfg!(any(windows, target_os = "macos"))
         );
     }
-    for agent in [Agent::Kimi, Agent::Dsh] {
+    for agent in [Agent::Antigravity, Agent::Agy, Agent::Kimi, Agent::Dsh] {
         assert_eq!(support.supports(agent), cfg!(windows));
     }
 }
