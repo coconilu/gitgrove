@@ -2,7 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { marked } from "marked";
 import { useEffect, useMemo, useState } from "react";
 import * as api from "../api";
-import { rewriteLocalImages } from "../markdownAssets";
+import { rewriteLocalImages, sanitizeMarkdownHtml } from "../markdownAssets";
 
 // 已授权的目录缓存：asset protocol 作用域是进程级的，同一目录只需授权一次
 const allowedDirs = new Set<string>();
@@ -33,7 +33,7 @@ export default function MarkdownView({
 	}, [baseDir]);
 	const html = useMemo(() => {
 		if (!ready) return null;
-		const parsed = marked.parse(text) as string;
+		const parsed = sanitizeMarkdownHtml(marked.parse(text) as string);
 		return baseDir
 			? rewriteLocalImages(parsed, baseDir, convertFileSrc)
 			: parsed;

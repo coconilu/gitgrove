@@ -4,6 +4,7 @@ import {
 	isLocalImageSrc,
 	resolveLocalPath,
 	rewriteLocalImages,
+	sanitizeMarkdownHtml,
 } from "../src/markdownAssets.ts";
 
 test("isLocalImageSrc: 相对路径视为本地", () => {
@@ -104,5 +105,34 @@ test("rewriteLocalImages: 逐张解析，多张图片互不影响", () => {
 	assert.equal(
 		rewriteLocalImages(html, "/repo", (p) => `asset://${p}`),
 		'<img src="asset:///repo/a.png"><img src="asset:///repo/sub/b.png"><img src="//cdn.x/y.png">',
+	);
+});
+
+test("sanitizeMarkdownHtml: 剥离危险标签、事件属性、内联 style 与实体编码的危险协议", () => {
+	const dirty =
+		'<p onclick="alert(1)" style="position:fixed;inset:0">Hello</p>' +
+		"<script>window.__TAURI__.invoke('evil')</script>" +
+		"<style>body{display:none}</style>" +
+		'<iframe src="https://evil.example"></iframe>' +
+		'<embed src="https://evil.example/plugin.swf">' +
+		'<svg onload="alert(9)"><circle /></svg>' +
+		'<img src="x.png" alt="a > b" onerror="alert(2)">' +
+		'<a href="javascript:alert(3)">bad</a>' +
+		'<a href="JaVaScRiPt:&#x0a;alert(4)">bad2</a>' +
+		'<a href="&#106;&#x61;vascript:alert(5)">bad3</a>' +
+		'<a href="java&#x09;script&colon;alert(6)">bad4</a>' +
+		'<a href="data:text/html,<script>alert(7)</script>">bad5</a>' +
+		'<a href="https://github.com/coconilu/gitgrove?a=1&amp;b=2">good</a>';
+	const clean = sanitizeMarkdownHtml(dirty);
+	assert.equal(
+		clean,
+		"<p>Hello</p>" +
+			'<img src="x.png" alt="a &gt; b">' +
+			'<a href="#">bad</a>' +
+			'<a href="#">bad2</a>' +
+			'<a href="#">bad3</a>' +
+			'<a href="#">bad4</a>' +
+			'<a href="#">bad5</a>' +
+			'<a href="https://github.com/coconilu/gitgrove?a=1&amp;b=2">good</a>',
 	);
 });

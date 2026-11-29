@@ -77,21 +77,43 @@ fn find_project<'a>(store: &'a store::Store, id: &str) -> Result<&'a StoredProje
 /// 由存储的项目 + git worktree list 组装完整 Project
 fn build_project(sp: &StoredProject) -> Project {
     let main = PathBuf::from(&sp.local_path);
+    let main_key = store::normalize_path_key(&sp.local_path);
     let mut checkouts = Vec::new();
     if main.exists() {
         if let Ok(wts) = git::worktree_list(&main) {
+            let checked_out: Vec<String> = wts.iter().filter_map(|w| w.branch.clone()).collect();
+            let tracks = git::branch_tracks(&main, &checked_out);
             for wt in wts {
                 let wpath = wt.path.to_string_lossy().to_string();
-                let is_primary = wt.path == main;
-                if !is_primary && sp.hidden_worktrees.iter().any(|h| *h == wpath) {
+                let wkey = store::normalize_path_key(&wpath);
+                let is_primary = wkey == main_key;
+                if !is_primary
+                    && sp
+                        .hidden_worktrees
+                        .iter()
+                        .any(|h| store::normalize_path_key(h) == wkey)
+                {
                     continue;
                 }
-                let branch = wt.branch.unwrap_or_else(|| "(detached)".into());
-                let (ahead, behind) = git::ahead_behind(&wt.path);
-                let meta = sp.checkouts.iter().find(|c| c.path == wpath);
+                let (branch, (ahead, behind)) = match wt.branch {
+                    Some(b) => {
+                        let ab = tracks.get(&b).copied().unwrap_or((0, 0));
+                        (b, ab)
+                    }
+                    None => ("(detached)".into(), git::ahead_behind(&wt.path)),
+                };
+                let meta = sp
+                    .checkouts
+                    .iter()
+                    .find(|c| store::normalize_path_key(&c.path) == wkey);
+                let stored_path = if is_primary {
+                    sp.local_path.clone()
+                } else {
+                    meta.map(|m| m.path.clone()).unwrap_or(wpath)
+                };
                 checkouts.push(CheckoutInfo {
-                    id: format!("{}::{}", sp.id, wpath),
-                    path: wpath,
+                    id: format!("{}::{}", sp.id, stored_path),
+                    path: stored_path,
                     branch,
                     is_primary,
                     is_locked: wt.locked,
@@ -131,11 +153,15 @@ fn build_project(sp: &StoredProject) -> Project {
 }
 
 #[tauri::command]
-pub fn list_projects() -> Result<Vec<Project>, String> {
-    let st = store::load();
-    let mut out: Vec<Project> = st.projects.iter().map(build_project).collect();
-    out.sort_by_key(|p| p.added_at);
-    Ok(out)
+pub async fn list_projects() -> Result<Vec<Project>, String> {
+    tokio::task::spawn_blocking(|| {
+        let st = store::load();
+        let mut out: Vec<Project> = st.projects.iter().map(build_project).collect();
+        out.sort_by_key(|p| p.added_at);
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Serialize)]
@@ -165,31 +191,36 @@ async fn register_project(state: &AppState, identity: Option<ProviderIdentity>, 
         (Some(id), false) => github::repo_meta(&state.http, &token, &id.owner, &id.repo).await,
         _ => (false, None),
     };
-    let mut st = store::load();
-    // 已存在同路径项目则直接返回
     let ps = path.to_string_lossy().to_string();
-    if let Some(existing) = st.projects.iter().find(|p| p.local_path == ps) {
-        return Ok(build_project(existing));
-    }
+    let pkey = store::normalize_path_key(&ps);
     let name = path
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "project".into());
-    let sp = StoredProject {
-        id: store::new_id(),
-        provider_identity: identity,
-        owner: None,
-        repo: None,
-        is_private,
-        fork_of,
-        color: store::color_for(&name),
-        local_path: ps,
-        added_at: store::now_ts(),
-        checkouts: vec![],
-        hidden_worktrees: vec![],
-    };
-    st.projects.push(sp.clone());
-    store::save(&st)?;
+    let sp = store::update(|st| {
+        if let Some(existing) = st
+            .projects
+            .iter()
+            .find(|p| store::normalize_path_key(&p.local_path) == pkey)
+        {
+            return Ok(existing.clone());
+        }
+        let sp = StoredProject {
+            id: store::new_id(),
+            provider_identity: identity,
+            owner: None,
+            repo: None,
+            is_private,
+            fork_of,
+            color: store::color_for(&name),
+            local_path: ps,
+            added_at: store::now_ts(),
+            checkouts: vec![],
+            hidden_worktrees: vec![],
+        };
+        st.projects.push(sp.clone());
+        Ok(sp)
+    })?;
     Ok(build_project(&sp))
 }
 
@@ -296,42 +327,56 @@ pub async fn add_existing_project(state: State<'_, AppState>, path: String) -> R
 }
 
 #[tauri::command]
-pub fn remove_project(project_id: String, delete_files: bool) -> Result<(), String> {
-    let mut st = store::load();
-    let sp = find_project(&st, &project_id)?.clone();
-    if delete_files {
-        let main = PathBuf::from(&sp.local_path);
-        if let Ok(wts) = git::worktree_list(&main) {
-            for wt in wts {
-                if wt.path != main && wt.path.exists() {
-                    trash::delete(&wt.path).map_err(|e| format!("回收 worktree 失败: {e}"))?;
+pub async fn remove_project(project_id: String, delete_files: bool) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let sp = {
+            let st = store::load();
+            find_project(&st, &project_id)?.clone()
+        };
+        if delete_files {
+            let main = PathBuf::from(&sp.local_path);
+            let main_key = store::normalize_path_key(&sp.local_path);
+            if let Ok(wts) = git::worktree_list(&main) {
+                for wt in wts {
+                    let wkey = store::normalize_path_key(&wt.path.to_string_lossy());
+                    if wkey != main_key && wt.path.exists() {
+                        trash::delete(&wt.path).map_err(|e| format!("回收 worktree 失败: {e}"))?;
+                    }
+                }
+            }
+            if main.exists() {
+                trash::delete(&main).map_err(|e| format!("回收目录失败: {e}"))?;
+            }
+            // 清理 .worktrees 兄弟目录（若已空），命名与 git::worktree_dir 一致（目录名）
+            let base = main
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "repo".into());
+            let sib = main.parent().map(|p| p.join(format!("{base}.worktrees")));
+            if let Some(s) = sib {
+                if s.exists() && s.read_dir().map(|mut d| d.next().is_none()).unwrap_or(false) {
+                    let _ = std::fs::remove_dir(&s);
                 }
             }
         }
-        if main.exists() {
-            trash::delete(&main).map_err(|e| format!("回收目录失败: {e}"))?;
-        }
-        // 清理 .worktrees 兄弟目录（若已空），命名与 git::worktree_dir 一致（目录名）
-        let base = main
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "repo".into());
-        let sib = main.parent().map(|p| p.join(format!("{base}.worktrees")));
-        if let Some(s) = sib {
-            if s.exists() && s.read_dir().map(|mut d| d.next().is_none()).unwrap_or(false) {
-                let _ = std::fs::remove_dir(&s);
-            }
-        }
-    }
-    st.projects.retain(|p| p.id != project_id);
-    store::save(&st)
+        store::update(|st| {
+            st.projects.retain(|p| p.id != project_id);
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn list_branches(project_id: String) -> Result<Vec<git::BranchInfo>, String> {
-    let st = store::load();
-    let sp = find_project(&st, &project_id)?;
-    git::branches(Path::new(&sp.local_path))
+pub async fn list_branches(project_id: String) -> Result<Vec<git::BranchInfo>, String> {
+    tokio::task::spawn_blocking(move || {
+        let st = store::load();
+        let sp = find_project(&st, &project_id)?;
+        git::branches(Path::new(&sp.local_path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 拉取后的 ahead/behind，供前端即时刷新同步状态
@@ -344,43 +389,72 @@ pub struct AheadBehind {
 
 /// git fetch --all --prune：让 ahead/behind 与分支列表反映远端真实状态
 #[tauri::command]
-pub fn fetch_project(project_id: String) -> Result<(), String> {
-    let st = store::load();
-    let sp = find_project(&st, &project_id)?;
-    git::fetch(Path::new(&sp.local_path))
+pub async fn fetch_project(project_id: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let st = store::load();
+        let sp = find_project(&st, &project_id)?;
+        git::fetch(Path::new(&sp.local_path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// ff-only 拉取某个工作树；非快进时原样返回 git 报错（前端 toast 展示）
 #[tauri::command]
-pub fn pull_checkout(path: String) -> Result<AheadBehind, String> {
-    let p = Path::new(&path);
-    git::pull_ff_only(p)?;
-    let (ahead, behind) = git::ahead_behind(p);
-    Ok(AheadBehind { ahead, behind })
+pub async fn pull_checkout(path: String) -> Result<AheadBehind, String> {
+    tokio::task::spawn_blocking(move || {
+        let p = Path::new(&path);
+        git::pull_ff_only(p)?;
+        let (ahead, behind) = git::ahead_behind(p);
+        Ok(AheadBehind { ahead, behind })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 删除已合并分支的预览：返回将删除的清单（供前端确认弹窗）与被保护跳过的分支
 #[tauri::command]
-pub fn merged_branches_plan(project_id: String) -> Result<git::BranchDeletePlan, String> {
-    let st = store::load();
-    let sp = find_project(&st, &project_id)?;
-    git::merged_branch_plan(Path::new(&sp.local_path))
+pub async fn merged_branches_plan(project_id: String) -> Result<git::BranchDeletePlan, String> {
+    tokio::task::spawn_blocking(move || {
+        let st = store::load();
+        let sp = find_project(&st, &project_id)?;
+        git::merged_branch_plan(Path::new(&sp.local_path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 批量删除本地分支（确认后执行）；返回 deletedCount 供前端反馈「成功删除 N 个」
 #[tauri::command]
-pub fn delete_merged_branches(project_id: String, branches: Vec<String>) -> Result<git::BranchDeleteResult, String> {
-    let st = store::load();
-    let sp = find_project(&st, &project_id)?;
-    git::delete_local_branches(Path::new(&sp.local_path), &branches)
+pub async fn delete_merged_branches(
+    project_id: String,
+    branches: Vec<String>,
+) -> Result<git::BranchDeleteResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let st = store::load();
+        let sp = find_project(&st, &project_id)?;
+        git::delete_local_branches(Path::new(&sp.local_path), &branches)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn upsert_checkout_meta(sp: &mut StoredProject, path: &str, linked: Option<LinkedWorkItem>) {
-    sp.hidden_worktrees.retain(|h| h != path);
-    if let Some(c) = sp.checkouts.iter_mut().find(|c| c.path == path) {
+    let pkey = store::normalize_path_key(path);
+    sp.hidden_worktrees
+        .retain(|h| store::normalize_path_key(h) != pkey);
+    if let Some(c) = sp
+        .checkouts
+        .iter_mut()
+        .find(|c| store::normalize_path_key(&c.path) == pkey)
+    {
+        c.path = path.to_string();
         c.linked_work_item = linked;
     } else {
-        sp.checkouts.push(StoredCheckout { path: path.to_string(), linked_work_item: linked });
+        sp.checkouts.push(StoredCheckout {
+            path: path.to_string(),
+            linked_work_item: linked,
+        });
     }
 }
 
@@ -399,67 +473,94 @@ fn make_checkout_info(project_id: &str, path: &Path, linked: Option<LinkedWorkIt
 }
 
 #[tauri::command]
-pub fn create_worktree(
+pub async fn create_worktree(
     project_id: String,
     branch: String,
     base: Option<String>,
     create_branch: bool,
     linked: Option<LinkedWorkItem>,
 ) -> Result<CheckoutInfo, String> {
-    let mut st = store::load();
-    let sp = st
-        .projects
-        .iter_mut()
-        .find(|p| p.id == project_id)
-        .ok_or("项目不存在")?;
-    let main = PathBuf::from(&sp.local_path);
-    let path = git::worktree_dir(&main, &branch);
-    if path.exists() {
-        return Err(format!("目录已存在: {}", path.to_string_lossy()));
-    }
-    git::worktree_add(&main, &path, &branch, create_branch, base.as_deref())?;
-    let ps = path.to_string_lossy().to_string();
-    upsert_checkout_meta(sp, &ps, linked.clone());
-    store::save(&st)?;
-    Ok(make_checkout_info(&project_id, &path, linked))
-}
-
-#[tauri::command]
-pub fn remove_worktree(project_id: String, path: String, to_trash: bool) -> Result<(), String> {
-    let mut st = store::load();
-    let sp = st
-        .projects
-        .iter_mut()
-        .find(|p| p.id == project_id)
-        .ok_or("项目不存在")?;
-    let main = PathBuf::from(&sp.local_path);
-    let p = PathBuf::from(&path);
-    if p == main {
-        return Err("主 clone 不能删除，只能移除项目".into());
-    }
-    if to_trash {
-        if p.exists() {
-            trash::delete(&p).map_err(|e| format!("移入回收站失败: {e}"))?;
+    tokio::task::spawn_blocking(move || {
+        let main = {
+            let st = store::load();
+            PathBuf::from(&find_project(&st, &project_id)?.local_path)
+        };
+        let path = git::worktree_dir(&main, &branch);
+        if path.exists() {
+            return Err(format!("目录已存在: {}", path.to_string_lossy()));
         }
-        git::worktree_prune(&main);
-    } else {
-        sp.hidden_worktrees.push(path.clone());
-    }
-    sp.checkouts.retain(|c| c.path != path);
-    store::save(&st)
+        git::worktree_add(&main, &path, &branch, create_branch, base.as_deref())?;
+        let ps = path.to_string_lossy().to_string();
+        let linked_for_store = linked.clone();
+        store::update(|st| {
+            let sp = st
+                .projects
+                .iter_mut()
+                .find(|p| p.id == project_id)
+                .ok_or("项目不存在")?;
+            upsert_checkout_meta(sp, &ps, linked_for_store);
+            Ok(())
+        })?;
+        Ok(make_checkout_info(&project_id, &path, linked))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn lock_worktree(path: String, lock: bool) -> Result<(), String> {
-    git::worktree_lock(Path::new(&path), lock)
+pub async fn remove_worktree(
+    project_id: String,
+    path: String,
+    to_trash: bool,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let main_path = {
+            let st = store::load();
+            find_project(&st, &project_id)?.local_path.clone()
+        };
+        let main = PathBuf::from(&main_path);
+        let p = PathBuf::from(&path);
+        let pkey = store::normalize_path_key(&path);
+        if pkey == store::normalize_path_key(&main_path) {
+            return Err("主 clone 不能删除，只能移除项目".into());
+        }
+        if to_trash {
+            if p.exists() {
+                trash::delete(&p).map_err(|e| format!("移入回收站失败: {e}"))?;
+            }
+            git::worktree_prune(&main);
+        }
+        store::update(|st| {
+            let sp = st
+                .projects
+                .iter_mut()
+                .find(|p| p.id == project_id)
+                .ok_or("项目不存在")?;
+            if !to_trash {
+                sp.hidden_worktrees.push(path.clone());
+            }
+            sp.checkouts
+                .retain(|c| store::normalize_path_key(&c.path) != pkey);
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn lock_worktree(path: String, lock: bool) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || git::worktree_lock(Path::new(&path), lock))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 从 issue 一键开 worktree：fix/<n>-<slug>，写入 linkedWorkItem
 #[tauri::command]
 pub async fn spawn_issue_worktree(state: State<'_, AppState>, project_id: String, number: u64, title: String) -> Result<CheckoutInfo, String> {
     let token = github::ensure_token(&state).unwrap_or_default();
-    let mut st = store::load();
     let (main_path, owner, repo) = {
+        let st = store::load();
         let sp = find_project(&st, &project_id)?;
         let id = require_identity(sp)?;
         (sp.local_path.clone(), id.owner.clone(), id.repo.clone())
@@ -486,11 +587,17 @@ pub async fn spawn_issue_worktree(state: State<'_, AppState>, project_id: String
         title: title.clone(),
         url: format!("https://github.com/{owner}/{repo}/issues/{number}"),
     };
-    {
-        let sp = st.projects.iter_mut().find(|p| p.id == project_id).unwrap();
-        upsert_checkout_meta(sp, &path.to_string_lossy(), Some(linked.clone()));
-        store::save(&st)?;
-    }
+    let ps = path.to_string_lossy().to_string();
+    let linked_for_store = linked.clone();
+    store::update(|st| {
+        let sp = st
+            .projects
+            .iter_mut()
+            .find(|p| p.id == project_id)
+            .ok_or("项目不存在")?;
+        upsert_checkout_meta(sp, &ps, Some(linked_for_store));
+        Ok(())
+    })?;
     Ok(make_checkout_info(&project_id, &path, Some(linked)))
 }
 
@@ -498,8 +605,8 @@ pub async fn spawn_issue_worktree(state: State<'_, AppState>, project_id: String
 #[tauri::command]
 pub async fn spawn_pr_worktree(state: State<'_, AppState>, project_id: String, number: u64) -> Result<CheckoutInfo, String> {
     let token = github::ensure_token(&state)?;
-    let mut st = store::load();
     let (main_path, owner, repo) = {
+        let st = store::load();
         let sp = find_project(&st, &project_id)?;
         let id = require_identity(sp)?;
         (sp.local_path.clone(), id.owner.clone(), id.repo.clone())
@@ -521,11 +628,17 @@ pub async fn spawn_pr_worktree(state: State<'_, AppState>, project_id: String, n
     }
     git::worktree_add(&main, &path, &branch, false, None)?;
     let linked = LinkedWorkItem { kind: "pr".into(), number, title, url };
-    {
-        let sp = st.projects.iter_mut().find(|p| p.id == project_id).unwrap();
-        upsert_checkout_meta(sp, &path.to_string_lossy(), Some(linked.clone()));
-        store::save(&st)?;
-    }
+    let ps = path.to_string_lossy().to_string();
+    let linked_for_store = linked.clone();
+    store::update(|st| {
+        let sp = st
+            .projects
+            .iter_mut()
+            .find(|p| p.id == project_id)
+            .ok_or("项目不存在")?;
+        upsert_checkout_meta(sp, &ps, Some(linked_for_store));
+        Ok(())
+    })?;
     Ok(make_checkout_info(&project_id, &path, Some(linked)))
 }
 
@@ -533,29 +646,32 @@ pub async fn spawn_pr_worktree(state: State<'_, AppState>, project_id: String, n
 #[tauri::command]
 pub async fn create_pr(state: State<'_, AppState>, project_id: String, checkout_path: String, title: String, body: String) -> Result<String, String> {
     let token = github::ensure_token(&state)?;
-    let st = store::load();
-    let sp = find_project(&st, &project_id)?;
-    let identity = require_identity(sp)?;
-    let path = PathBuf::from(&checkout_path);
-    let branch = git::current_branch(&path);
-    if branch.is_empty() {
-        return Err("当前处于 detached HEAD，无法创建 PR".into());
-    }
-    // push 需要鉴权：临时把 origin 换成带 token 的 URL，推完恢复
-    let clean_url = git::run_in(&path, &["config", "--get", "remote.origin.url"])
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| format!("https://github.com/{}/{}.git", identity.owner, identity.repo));
-    let authed = git::auth_url(&clean_url, &token);
-    let _ = git::run_in(&path, &["remote", "set-url", "origin", &authed]);
-    let push_args: Vec<String> = git::network_args()
-        .into_iter()
-        .chain(["push".into(), "-u".into(), "origin".into(), branch.clone()])
-        .collect();
-    let push_refs: Vec<&str> = push_args.iter().map(|s| s.as_str()).collect();
-    let push_res = git::run_in(&path, &push_refs);
-    let _ = git::run_in(&path, &["remote", "set-url", "origin", &clean_url]);
-    push_res?;
-    let main = PathBuf::from(&sp.local_path);
-    let base = git::default_branch(&main);
+    let (identity, main_path) = {
+        let st = store::load();
+        let sp = find_project(&st, &project_id)?;
+        (require_identity(sp)?.clone(), sp.local_path.clone())
+    };
+    let token_for_git = token.clone();
+    let (branch, base) = tokio::task::spawn_blocking(move || -> Result<(String, String), String> {
+        let path = PathBuf::from(&checkout_path);
+        let branch = git::current_branch(&path);
+        if branch.is_empty() {
+            return Err("当前处于 detached HEAD，无法创建 PR".into());
+        }
+        // 使用 `url.<authed>.insteadOf=https://github.com/` 在当次命令内存中重写 GitHub HTTPS 地址：
+        // - 保留单一推送目标（不会像 `-c remote.origin.url=...` 那样追加多值远端 URL）；
+        // - 仅对 `https://github.com/` 生效（SSH 远端或指向非 GitHub 主机的 pushurl 不会收到 GitHub token）；
+        // - 保留 `git push -u origin <branch>` 更新 refs/remotes/origin/<branch> 与 upstream 跟踪，且绝不改写磁盘 .git/config。
+        let mut push_args: Vec<String> = git::network_args();
+        push_args.extend(git::github_auth_config_args(&token_for_git));
+        push_args.extend(["push".into(), "-u".into(), "origin".into(), branch.clone()]);
+        let push_refs: Vec<&str> = push_args.iter().map(|s| s.as_str()).collect();
+        git::run_in(&path, &push_refs).map_err(|e| git::redact_token(&e, &token_for_git))?;
+        let main = PathBuf::from(&main_path);
+        let base = git::default_branch(&main);
+        Ok((branch, base))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     github::create_pr_api(&state.http, &token, &identity.owner, &identity.repo, &title, &branch, &base, &body).await
 }

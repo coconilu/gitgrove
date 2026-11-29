@@ -1,7 +1,35 @@
 // 项目 / checkout 元数据持久化：%APPDATA%/gh-projects/projects.json
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+static STORE_LOCK: Mutex<()> = Mutex::new(());
+
+/// 路径比较归一化：Windows 下统一正斜杠、去除末尾分隔符并忽略大小写；
+/// Unix 下仅去除末尾 `/`（保留目录名中的反斜杠、大小写与空格）
+pub fn normalize_path_key(p: &str) -> String {
+    normalize_path_key_for(p, cfg!(windows))
+}
+
+pub fn normalize_path_key_for(p: &str, windows: bool) -> String {
+    if windows {
+        let s = p.replace('\\', "/");
+        let trimmed = s.trim_end_matches('/');
+        if trimmed.is_empty() {
+            "/".to_string()
+        } else {
+            trimmed.to_lowercase()
+        }
+    } else {
+        let trimmed = p.trim_end_matches('/');
+        if trimmed.is_empty() {
+            "/".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -102,24 +130,54 @@ fn store_path() -> PathBuf {
 }
 
 pub fn load() -> Store {
-    let p = store_path();
-    match std::fs::read_to_string(&p) {
-        Ok(s) => {
-            let mut st: Store = serde_json::from_str(&s).unwrap_or_default();
-            st.projects = st.projects.into_iter().map(StoredProject::normalized).collect();
-            st
-        }
+    let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_from(&store_path())
+}
+
+fn load_from(p: &Path) -> Store {
+    match std::fs::read_to_string(p) {
+        Ok(s) => match serde_json::from_str::<Store>(&s) {
+            Ok(mut st) => {
+                st.projects = st
+                    .projects
+                    .into_iter()
+                    .map(StoredProject::normalized)
+                    .collect();
+                st
+            }
+            Err(_) => {
+                // 损坏文件先备份，避免下次 save 静默覆盖用户已注册项目数据
+                let backup = p.with_extension("json.corrupt");
+                let _ = std::fs::copy(p, backup);
+                Store::default()
+            }
+        },
         Err(_) => Store::default(),
     }
 }
 
-pub fn save(store: &Store) -> Result<(), String> {
-    let p = store_path();
+/// 在同一把互斥锁内完成「读取最新 projects.json → 修改 → 原子落盘」，
+/// 防止耗时 git 操作期间的并发修改被旧内存快照覆盖
+pub fn update<T>(f: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
+    let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = store_path();
+    let mut st = load_from(&path);
+    let out = f(&mut st)?;
+    save_to(&path, &st)?;
+    Ok(out)
+}
+
+fn save_to(p: &Path, store: &Store) -> Result<(), String> {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("创建数据目录失败: {e}"))?;
     }
     let s = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-    std::fs::write(&p, s).map_err(|e| format!("写入 projects.json 失败: {e}"))
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, s).map_err(|e| format!("写入 projects.json 临时文件失败: {e}"))?;
+    std::fs::rename(&tmp, p).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("原子更新 projects.json 失败: {e}")
+    })
 }
 
 const PALETTE: [&str; 7] = [
@@ -144,4 +202,81 @@ pub fn now_ts() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_path_key_unifies_slashes_and_trailing_separators() {
+        assert_eq!(
+            normalize_path_key_for(r"C:\Users\admin\gh-projects\gitgrove\", true),
+            normalize_path_key_for("c:/users/admin/gh-projects/gitgrove", true)
+        );
+        // Unix 下保留反斜杠、大小写与尾部空格，仅去末尾 /
+        assert_ne!(
+            normalize_path_key_for(r"/work/a\b", false),
+            normalize_path_key_for("/work/a/b", false)
+        );
+        assert_eq!(
+            normalize_path_key_for("/work/repo/", false),
+            "/work/repo"
+        );
+        assert_eq!(
+            normalize_path_key_for("/work/repo ", false),
+            "/work/repo "
+        );
+    }
+
+    #[test]
+    fn atomic_save_and_corrupt_backup_preservation() {
+        let dir = std::env::temp_dir().join(format!(
+            "gitgrove-store-test-{}-{}",
+            std::process::id(),
+            new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("projects.json");
+
+        let mut st = Store::default();
+        st.projects.push(StoredProject {
+            id: "p1".into(),
+            provider_identity: Some(ProviderIdentity {
+                provider: "github".into(),
+                owner: "coconilu".into(),
+                repo: "gitgrove".into(),
+            }),
+            owner: None,
+            repo: None,
+            is_private: false,
+            fork_of: None,
+            color: color_for("gitgrove"),
+            local_path: "C:/repo".into(),
+            added_at: 1,
+            checkouts: vec![],
+            hidden_worktrees: vec![],
+        });
+        save_to(&file, &st).unwrap();
+        assert!(!file.with_extension("json.tmp").exists());
+
+        let loaded = load_from(&file);
+        assert_eq!(loaded.projects.len(), 1);
+        assert_eq!(
+            loaded.projects[0]
+                .provider_identity
+                .as_ref()
+                .unwrap()
+                .repo,
+            "gitgrove"
+        );
+
+        // 写入损坏内容：load_from 应自动备份到 .json.corrupt
+        std::fs::write(&file, "{broken json").unwrap();
+        let fallback = load_from(&file);
+        assert!(fallback.projects.is_empty());
+        assert!(file.with_extension("json.corrupt").is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

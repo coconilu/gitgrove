@@ -179,23 +179,22 @@ export const useStore = create<AppState>((set, get) => ({
 	reloadAuth: async () => {
 		try {
 			const auth = await api.authStatus();
-			set({ auth, authLoaded: true });
-			if (auth.loggedIn)
+			if (auth.loggedIn) {
+				set({ auth, authLoaded: true });
 				await Promise.all([get().refreshProjects(), get().refreshMyRepos()]);
-			else {
-				projectsRequest++;
+			} else {
 				reposRequest++;
 				set({
-					projects: [],
+					auth,
 					myRepos: null,
-					sel: null,
-					visits: {},
 					ci: {},
-					statusMaps: {},
 					dialog: null,
 				});
+				await get().refreshProjects();
+				set({ authLoaded: true });
 			}
 		} catch {
+			await get().refreshProjects();
 			set({ auth: null, authLoaded: true });
 		}
 	},
@@ -237,7 +236,7 @@ export const useStore = create<AppState>((set, get) => ({
 	},
 	refreshCi: async (p) => {
 		const gh = p.providerIdentity;
-		if (!gh) return;
+		if (!gh || !get().auth?.loggedIn) return;
 		// 小批并行，避免串行瀑布，也不同时请求所有仓库。
 		for (let i = 0; i < p.checkouts.length; i += 4)
 			await Promise.all(

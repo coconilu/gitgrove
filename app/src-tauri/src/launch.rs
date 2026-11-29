@@ -10,6 +10,15 @@ use crate::{git, store};
 mod windows_console;
 
 #[cfg(windows)]
+pub(crate) fn spawn_console_in_dir(
+    executable: &Path,
+    arguments: &str,
+    cwd: &Path,
+) -> Result<(), String> {
+    windows_console::spawn(executable, arguments, cwd).map(|_| ())
+}
+
+#[cfg(windows)]
 fn console_arguments(id: &str) -> Option<&'static str> {
     match id {
         "powershell-core" | "powershell" => Some("-NoExit"),
@@ -77,6 +86,13 @@ fn catalog() -> Vec<AppSpec> {
         let mut apps = vec![
             spec("vscode", "VS Code", "editor", "Code.exe", &["code.exe"]),
             spec("cursor", "Cursor", "editor", "Cursor.exe", &["cursor.exe"]),
+            spec(
+                "antigravity-ide",
+                "Antigravity IDE",
+                "editor",
+                "Antigravity IDE.exe",
+                &["antigravity ide.exe"],
+            ),
             spec("zcode", "ZCode", "editor", "ZCode.exe", &["zcode.exe"]),
             spec(
                 "windows-terminal",
@@ -116,10 +132,11 @@ fn catalog() -> Vec<AppSpec> {
             .collect();
         for app in &mut apps {
             match app.id {
-                "vscode" | "cursor" | "zcode" => {
+                "vscode" | "cursor" | "antigravity-ide" | "zcode" => {
                     let folder = match app.id {
                         "vscode" => "Microsoft VS Code",
                         "cursor" => "cursor",
+                        "antigravity-ide" => "Antigravity IDE",
                         _ => "ZCode",
                     };
                     if let Some(base) = &local {
@@ -179,6 +196,13 @@ fn catalog() -> Vec<AppSpec> {
                 &["code", "visual studio code"],
             ),
             spec("cursor", "Cursor", "editor", "cursor", &["cursor"]),
+            spec(
+                "antigravity-ide",
+                "Antigravity IDE",
+                "editor",
+                "antigravity-ide",
+                &["antigravity ide", "antigravity-ide"],
+            ),
             spec("zcode", "ZCode", "editor", "zcode", &["zcode"]),
             spec("terminal", "Terminal", "terminal", "", &["terminal"]),
             spec("iterm", "iTerm2", "terminal", "", &["iterm2"]),
@@ -186,6 +210,7 @@ fn catalog() -> Vec<AppSpec> {
         for (app, bundle) in apps.iter_mut().zip([
             "Visual Studio Code.app",
             "Cursor.app",
+            "Antigravity IDE.app",
             "ZCode.app",
             "Terminal.app",
             "iTerm.app",
@@ -205,6 +230,13 @@ fn catalog() -> Vec<AppSpec> {
         vec![
             spec("vscode", "VS Code", "editor", "code", &["code"]),
             spec("cursor", "Cursor", "editor", "cursor", &["cursor"]),
+            spec(
+                "antigravity-ide",
+                "Antigravity IDE",
+                "editor",
+                "antigravity-ide",
+                &["antigravity-ide"],
+            ),
             spec("zcode", "ZCode", "editor", "zcode", &["zcode"]),
             spec(
                 "gnome-terminal",
@@ -246,7 +278,10 @@ fn resolve_in(app: &AppSpec, dirs: &[PathBuf]) -> Option<PathBuf> {
             return Some(direct);
         }
         #[cfg(windows)]
-        if matches!(app.id, "vscode" | "cursor" | "zcode" | "git-bash") {
+        if matches!(
+            app.id,
+            "vscode" | "cursor" | "antigravity-ide" | "zcode" | "git-bash"
+        ) {
             if let Some(parent) = dir.parent() {
                 let candidate = parent.join(app.executable);
                 if available_path(&candidate) {

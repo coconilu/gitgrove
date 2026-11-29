@@ -38,36 +38,33 @@
 
 - `Sidebar.tsx`：项目 → checkout 两级列表，主 clone（`primary`）与 worktree 同一组件渲染，仅徽章不同；
 - `FileTreePanel.tsx`：右侧文件树，目录懒加载（展开才 `read_dir`），文件行带 M/A/D 角标；
-- `FilePreview.tsx` + `MarkdownView.tsx` + marked：Markdown 预览；相对路径图片基于文件所在目录解析，经 asset protocol（`convertFileSrc` + `allow_asset_scope` 按目录收紧作用域）加载本地文件；
+- `FilePreview.tsx` + `MarkdownView.tsx` + marked：Markdown 预览；输出经 `sanitizeMarkdownHtml` 消毒防 XSS，相对路径图片基于文件所在目录解析，经 asset protocol（`convertFileSrc` + `allow_asset_scope` 按目录收紧作用域）加载本地文件；
 - `UpdateControls.tsx`：tauri-plugin-updater 封装（更新 Toast + About 面板），状态机逻辑在 `updates.ts`，有单测；
-- `ProjectsPanel.tsx`：GitHub Projects（V2）只读面板（见下文「GitHub Projects V2」）。
+- `pm/PmPanel.tsx`：自研项目管理（看板 + 里程碑）面板（见下文「自研项目管理（PM）」）。
 
-`api.ts` 是对 `@tauri-apps/api/core` 的 `invoke` 薄封装，约 30 个命令分六组：认证、My GitHub、clone/项目、worktree/分支、文件系统、Issues/PRs/Actions。前后端类型经 serde camelCase 对齐（`types.ts`）。
+`api.ts` 是对 `@tauri-apps/api/core` 的 `invoke` 薄封装，分认证、My GitHub、自研 PM、clone/项目、worktree/分支、文件系统与外部工具、Issues/PRs/Actions。前后端类型经 serde camelCase 对齐（`types.ts`）。
 
-### GitHub Projects V2（只读面板）
+### 自研项目管理（PM）
 
-项目详情页的 **Projects** 页签列出仓库 owner（user 或 org）名下的 Projects V2，选择某个 project 后只读展示：
+项目详情页的 **项目（Projects）** 页签采用本地优先（SQLite `pm.sqlite3`）架构，不依赖 GitHub `project` scope：
 
-- **表格视图**：行为 item，列为 project 的自定义字段（当前仅 Status 列有值，其余字段值待后端补充）；
-- **看板视图**：按 `Status` 单选字段分列（条目只携带 Status 字段值；无 Status 字段时提示切回表格，不回退到其他单选字段）；
-- 条目点击：属于当前仓库的 issue/PR 跳转到应用内 Issues / Pull Requests 页签并聚焦（`workItemFocus`），跨仓库条目在外部浏览器打开；draft issue 无对应页面，展示「草稿」标识且不可点击。
-
-后端 `projects_v2.rs` 走 GraphQL：`list_projects_v2`（owner 为空走 viewer，ownerType 不给时同查 user/org 两路径）与 `get_project_v2`（按 project node id 读 fields + items，内存缓存 5 分钟，`refresh=true` 强制刷新）。items 翻页上限 500 条，未拉全时 `ProjectV2Board.truncated=true`，面板提示「仅显示前 N 条（共 totalCount 条）」。
-
-认证前置：Projects V2 只接受 **classic PAT 勾选 `project` scope**（fine-grained PAT 不支持用户个人 project）。scope 在 token 生成时固定，老 token 无法追加，因此后端在权限不足时抛出 `MISSING_PROJECT_SCOPE:` 前缀的 typed error（`api.isMissingProjectScope` 判定），且登录后在 `AuthState.hasProjectScope` 暴露 scope 检测结果（null = 无法判断，如 fine-grained PAT）。前端据此展示重新授权引导：说明原因、分步指引、直达 https://github.com/settings/tokens ，并支持就地粘贴新 token（复用 `login_pat`）后重试。GraphQL 查询成本较高，面板不做轮询，只随页签进入和手动刷新加载。
+- **看板视图（`BoardView.tsx`）**：自定义状态列（默认 `Backlog / Todo / Doing / Done`），列内拖拽使用 fractional indexing（`pm/order.rs`）单行更新；`Done` 列按完成时间（`closedAt`）倒序并支持批次折叠。
+- **里程碑视图（`MilestoneView.tsx`）**：里程碑 CRUD、进度条聚合与「今日聚焦」（doing + 今日到期）。
+- **GitHub Issue 互通（`pm/sync.rs`）**：进入页签后先秒开本地 SQLite 数据，后台异步拉取仓库 Issues 与 Open PRs，按 `owner/repo#number` upsert 卡片、绑定项目 `repoPath`，并依据 worktree `linkedWorkItem` 及 PR `closes/fixes/resolves #N` 信号自动推进到 `Doing` / `Done`；人工拖拽跨入或拖出 `Done` 列会回写 GitHub Issue 状态（close/reopen）并置 `manualLock`。
 
 ## 主进程（app/src-tauri/src）
 
 | 模块 | 职责 |
 | --- | --- |
-| `lib.rs` | Tauri Builder、`AppState`（内存 token + reqwest client）、注册全部 invoke 命令 |
+| `lib.rs` | Tauri Builder、`AppState`（内存 token + reqwest client + SQLite `PmStore`）、单实例与系统托盘、注册全部 invoke 命令 |
 | `github.rs` | GitHub API：token 管理；仓库列表用 GraphQL 聚合（省 rate limit），issues/PRs/Actions 走 REST |
-| `projects.rs` | clone/add/list/remove 项目，worktree 增删锁，从 issue/PR 开 worktree，create_pr；clone 进度经事件推给前端 |
-| `git.rs` | 一律调用户 git 二进制（不绑 libgit2）；Windows 全部 `CREATE_NO_WINDOW`；`GIT_TERMINAL_PROMPT=0` 防挂起；token 以 `x-access-token` 注入 https URL |
+| `pm/` | 自研项目管理：SQLite 版本化迁移与 CRUD（`store.rs`）、fractional indexing 排序键（`order.rs`）、GitHub Issues/PR 信号同步（`sync.rs`） |
+| `projects.rs` | clone/add/list/remove 项目，worktree 增删锁，从 issue/PR 开 worktree，create_pr；耗时 git 操作均走 `spawn_blocking` |
+| `git.rs` | 一律调用户 git 二进制（不绑 libgit2）；Windows 全部 `CREATE_NO_WINDOW`；`GIT_TERMINAL_PROMPT=0` 防挂起；系统代理带 10s TTL 动态缓存 |
 | `fsx.rs` | read_dir、read_file_preview、checkout_status、trash_path（回收站删除）、reveal_in_explorer、allow_asset_scope（Markdown 本地图片作用域） |
-| `store.rs` | `projects.json` 持久化、旧字段迁移、项目配色哈希 |
-| `launch.rs` | 探测已安装编辑器/终端、默认打开方式偏好、`open_in_editor/terminal/explorer` |
-| `agents.rs` + `agents/transport.rs` | Open in Agent（Codex / Kimi Code）。transport 是 Windows 专用 HTTP/1 传输：先经连接表核对对端进程 PID/映像/用户身份，确认后才在同一 socket 上发送凭证，详见 [open-in-agents.md](open-in-agents.md) |
+| `store.rs` | `projects.json` 互斥锁 + 临时文件原子持久化、损坏自动备份、旧字段迁移、路径归一化比对 |
+| `launch.rs` | 探测已安装编辑器（VS Code / Cursor / Antigravity IDE / ZCode）/ 终端、默认打开方式偏好、`open_in_editor/terminal/explorer` |
+| `agents.rs` + `agents/transport.rs` | Open in Agent（Antigravity / Antigravity CLI `agy` / Codex / Kimi Code / Kimi Code Desktop / DSH）。transport 是 Windows 专用 HTTP/1 传输：先经连接表核对对端进程 PID/映像/用户身份，确认后才在同一 socket 上发送凭证，详见 [open-in-agents.md](open-in-agents.md) |
 | `window_theme.rs` | Windows 深色标题栏（DWM） |
 
 关键依赖：`tauri 2` + `tauri-plugin-opener/updater`、`reqwest 0.12`（rustls + system-proxy）、`tokio`、`keyring 3`、`trash 5`、`serde_yaml_ng`；Windows 专用 `hyper 1`、`windows-sys 0.61`。**没有** octocrab、libgit2、notify（无文件监听，状态靠前端主动刷新 + 轮询）。

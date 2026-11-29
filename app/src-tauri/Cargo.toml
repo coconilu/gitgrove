@@ -1,6 +1,6 @@
 [package]
 name = "gitgrove"
-version = "0.1.0"
+version = "1.3.6"
 description = "GitHub project & worktree manager"
 edition = "2021"
 

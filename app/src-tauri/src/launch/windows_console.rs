@@ -39,8 +39,13 @@ fn create(
     // argv[0] 必须引用；arguments 仅来自内部固定参数，不接收项目路径或用户命令。
     let mut command_line = vec![b'"' as u16];
     command_line.extend(executable.as_os_str().encode_wide());
-    command_line.extend("\" ".encode_utf16());
-    command_line.extend(wide(OsStr::new(arguments))?);
+    command_line.push(b'"' as u16);
+    if arguments.is_empty() {
+        command_line.push(0);
+    } else {
+        command_line.push(b' ' as u16);
+        command_line.extend(wide(OsStr::new(arguments))?);
+    }
     let startup = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         // 隐藏仅用于测试；不设置 STARTF_USESTDHANDLES，让新控制台创建自己的 stdio。

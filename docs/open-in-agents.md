@@ -1,16 +1,19 @@
-# 在 Codex / Kimi Code 中打开
+# 在 Agent（Antigravity / Codex / Kimi Code / DSH）中打开
 
 ## 使用方式
 
-克隆成功后会进入项目页，点击顶部“在…中打开”。已有项目、当前选中的工作树，以及 GitHub 列表中已克隆的项目也提供此入口。菜单保留配置中选择的默认编辑器和终端。
+克隆成功后会进入项目页，点击顶部“在…中打开”。已有项目、当前选中的工作树，以及 GitHub 列表中已克隆的项目也提供此入口。菜单保留配置中选择的默认编辑器（支持 VS Code、Cursor、Antigravity IDE、ZCode）和终端。
 
-Windows 启用全部 Agent 图形界面入口；macOS 启用 Codex 与 Kimi Code Desktop，Kimi Code Web / DSH 的适配在 [issue #102](https://github.com/coconilu/gitgrove/issues/102) 跟进，暂不启用。Linux 仍可使用原有编辑器和终端。前后端按工具分别判断支持状态，不能通过直接调用后端绕过平台限制。
+Windows 启用全部 Agent 图形界面入口；macOS 启用 Codex 与 Kimi Code Desktop，Kimi Code Web / DSH 的适配在 [issue #102](https://github.com/coconilu/gitgrove/issues/102) 跟进，暂不启用。Linux 仍可使用原有编辑器（含 Antigravity IDE）和终端。前后端按工具分别判断支持状态，不能通过直接调用后端绕过平台限制。
 
 | 工具 | 打开行为 | 失败后处理 |
 | --- | --- | --- |
+| Antigravity | 定位已安装的 `Antigravity.exe`（优先注册表 `HKCU\Software\Classes\antigravity\shell\open\command`，兜底 `%LOCALAPPDATA%\Programs\antigravity`、`%ProgramFiles%\Antigravity` 及 `Antigravity IDE` 安装路径）。若为 Antigravity 2.0 桌面端（Hub 形态），通过 `antigravity://open` 唤起已有窗口至新建会话主页；若为 Antigravity IDE 形态则直接以目标目录作为工作区打开 | 未检测到安装时菜单项禁用；2.0 桌面端无命令行路径参数，首次需在左侧 Projects 中选择或添加目录 |
+| Antigravity CLI | 定位 `agy.exe`（`%LOCALAPPDATA%\agy\bin\agy.exe`、`PATH` 或 `~/.gemini/antigravity-cli/bin`），在独立控制台窗口中以目标项目/工作树为工作目录启动交互式 `agy` 会话 | 未检测到安装时菜单项禁用；按错误提示确认 `agy` 安装位置 |
 | Codex | Windows 发送 `codex://new?path=<编码后的绝对目录>`；macOS 使用 `/usr/bin/open -b com.openai.codex <绝对目录>`，通过原生目录打开事件交接项目 | Windows 安装或修复 `codex` 协议；Mac 安装并正常启动桌面应用。Mac 按 Bundle ID 定位，不依赖 CLI、终端 PATH 或应用显示名称。应用没有完成回执，只提示“已发送打开请求”，需在 Codex 中确认 |
 | Kimi Code | 复用兼容的本地 Web 实例；没有实例时隐藏启动 `kimi web`，注册或复用工作区，复用最近的非归档空闲会话，无会话时创建空会话，然后打开浏览器 | 按菜单错误提示检查安装、默认浏览器、鉴权、接口兼容性或 Web 服务状态；可手动运行 `kimi web` 后重试 |
 | Kimi Code Desktop | Windows 定位 `Kimi Code.exe`（协议注册表优先，兜底系统/用户安装目录），以 `--workspace=<绝对目录>` 启动。Mac 检测 `/Applications/Kimi Code.app` 或 `~/Applications/Kimi Code.app` 的可执行文件，再用 `/usr/bin/open -n -a <bundle> --args --workspace=<绝对目录>` 启动；已运行实例由单实例锁转发工作区 | 未检测到安装时菜单项禁用；安装完成后重新展开菜单即可检测。Mac 等待启动器返回结果，失败或超时显示错误。应用没有完成回执，只提示“已发送打开请求”，需在 Kimi Code Desktop 中确认 |
+| DSH | 探测或拉起本地 `dsh web`（`127.0.0.1` 空闲端口，支持全局 `dsh.cmd` 或 `npx @deepseek-ai/dsh`），捕获一次性认证链接并在浏览器打开 | 按错误提示检查 Node.js / npm 环境；首次使用需在 DSH 界面中选择项目目录 |
 
 Kimi 发现目录为 `KIMI_CODE_HOME/server/instances`，未配置时使用用户主目录下的 `.kimi-code`。GitGrove 和 Kimi 必须使用同一个绝对 `KIMI_CODE_HOME`。启动器从 PATH 和默认 `.kimi-code/bin/kimi.exe` 查找程序；更新环境变量后需要重启 GitGrove。
 

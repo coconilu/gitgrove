@@ -5,6 +5,7 @@ import * as api from "../api";
 import { useStore } from "../store";
 import type { Project, RepoInfo } from "../types";
 import IconButton from "./IconButton";
+import LoginScreen from "./LoginScreen";
 import { OpenInMenu } from "./OpenInMenu";
 import { ResourceState } from "./ResourceState";
 
@@ -14,6 +15,13 @@ export default function MyGitHub() {
 	const [url, setUrl] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
+	if (!s.auth?.loggedIn) {
+		return (
+			<div className="content github-content">
+				<LoginScreen />
+			</div>
+		);
+	}
 	const list = (s.myRepos ?? []).filter((r) =>
 		(r.nameWithOwner + " " + (r.description ?? ""))
 			.toLowerCase()
