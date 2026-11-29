@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.10（2026-11-29）
+
+- Merge pull request #111 from coconilu/feat/110-antigravity-and-hardening
+- feat: support opening in Antigravity and harden local mode, PM sync, Markdown & Git store (#110)
+- Merge pull request #109 from coconilu/feat/add-root-agents-md-agent-workflow-doc
+- docs: 新增根目录 AGENTS.md 记录 agent 工作流
+
 ## v1.3.9（2026-10-09）
 
 - Merge pull request #107 from coconilu/feat/sidebar-private-tag-issue106
