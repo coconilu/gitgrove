@@ -4,7 +4,7 @@ import { memo, useEffect, useState } from "react";
 import * as api from "../api";
 import { fetchProject, pullCheckout } from "../api-sync";
 import { ciStatus, TAB_LABELS, TABS } from "../navigation";
-import { activeCheckout, readPrFilter, useStore } from "../store";
+import { activeCheckout, readWorkItemFilter, useStore } from "../store";
 import type { CiStatus, IssueInfo, PrInfo, Project, RunInfo } from "../types";
 import { abText, CiBadge, LinkBadge, newWorktree } from "./CheckoutActions";
 import IconButton from "./IconButton";
@@ -504,47 +504,57 @@ function Worktrees({ p }: { p: Project }) {
 		</>
 	);
 }
-const PrDetails = memo(function PrDetails({ pr }: { pr: PrInfo }) {
+type WorkItemDetailsProps = {
+	item: IssueInfo | PrInfo;
+	label: "Issue" | "PR";
+};
+const WorkItemDetails = memo(function WorkItemDetails({
+	item,
+	label,
+}: WorkItemDetailsProps) {
 	return (
 		<DialogRoot>
-			<DialogTrigger className="pr-trigger">{pr.title}</DialogTrigger>
-			<DialogContent className="pr-drawer">
-				<PrDescription pr={pr} />
+			<DialogTrigger className="work-item-trigger">{item.title}</DialogTrigger>
+			<DialogContent className="work-item-drawer">
+				<WorkItemDescription item={item} label={label} />
 			</DialogContent>
 		</DialogRoot>
 	);
 });
-function PrDescription({ pr }: { pr: PrInfo }) {
+function WorkItemDescription({ item, label }: WorkItemDetailsProps) {
 	return (
 		<>
-			<header className="pr-drawer-header">
+			<header className="work-item-drawer-header">
 				<DialogTitle>
-					<ExternalLink url={pr.url}>
-						PR #{pr.number}
+					<ExternalLink url={item.url}>
+						{label} #{item.number}
 						<ArrowUpRight size={15} aria-hidden="true" />
 					</ExternalLink>
 				</DialogTitle>
 				<DialogDescription className="grow muted">
-					<strong>{pr.user || "未知用户"}</strong> 创建
-					{pr.createdAt && (
+					<strong>{item.user || "未知用户"}</strong> 创建
+					{item.createdAt && (
 						<time
-							dateTime={pr.createdAt}
-							title={new Date(pr.createdAt).toLocaleString()}
+							dateTime={item.createdAt}
+							title={new Date(item.createdAt).toLocaleString()}
 						>
 							{" · "}
-							{relTime(pr.createdAt)}
+							{relTime(item.createdAt)}
 						</time>
 					)}
 				</DialogDescription>
-				<DialogClose className="icon-button" aria-label="关闭 PR 详情">
+				<DialogClose
+					className="icon-button"
+					aria-label={"关闭 " + label + " 详情"}
+				>
 					<X size={18} aria-hidden="true" />
 				</DialogClose>
 			</header>
-			<div className="pr-drawer-body">
+			<div className="work-item-drawer-body">
 				<MarkdownView
-					text={pr.body ?? ""}
-					remoteUrl={pr.url}
-					emptyText="此 PR 暂无描述。"
+					text={item.body ?? ""}
+					remoteUrl={item.url}
+					emptyText={"此 " + label + " 暂无描述。"}
 				/>
 			</div>
 		</>
@@ -563,7 +573,6 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 					: api.listPrs(gh.owner, gh.repo),
 		{ cache: true },
 	);
-	const [issueFilter, setIssueFilter] = useState("open");
 	const [q, setQ] = useState("");
 	const [busy, setBusy] = useState<number | null>(null);
 	const [error, setError] = useState("");
@@ -571,9 +580,9 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 		s.workItemFocus?.pid === p.id && s.workItemFocus.type === kind
 			? s.workItemFocus
 			: null;
-	// 从工作树定位关联 PR 时临时显示全部，不覆盖手动选择。
-	const filter =
-		kind === "issue" ? issueFilter : focus ? "all" : s.layout.prFilter;
+	// 工作树定位临时显示全部，只在用户手动选择时写入对应页面的偏好。
+	const filterKey = kind === "issue" ? "issueFilter" : "prFilter";
+	const filter = focus ? "all" : s.layout[filterKey];
 	const prs = kind === "pr" ? ((items.data ?? []) as PrInfo[]) : [];
 	const checks = useResource<Record<number, CiStatus>>(
 		p.id +
@@ -605,7 +614,6 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 	);
 	useEffect(() => {
 		if (!focus || !items.data) return;
-		if (kind === "issue") setIssueFilter("all");
 		setQ("");
 		const frame = requestAnimationFrame(() =>
 			document
@@ -628,7 +636,7 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 					<h2>{kind === "issue" ? "Issues" : "Pull Requests"}</h2>
 					<p className="muted">
 						{kind === "issue"
-							? "从任务创建工作树，或回到已关联的工作。"
+							? "点击 Issue 查看描述，或创建、进入关联的工作树。"
 							: "点击 PR 查看描述，或进入独立工作树审查。"}
 					</p>
 				</div>
@@ -669,12 +677,14 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 					value={filter}
 					onValueChange={(v) => {
 						s.setWorkItemFocus(null);
-						if (kind === "pr") s.setLayout({ prFilter: readPrFilter(v) });
-						else setIssueFilter(v);
+						s.setLayout({ [filterKey]: readWorkItemFilter(v) });
 					}}
 					options={[
 						{ value: "open", label: "开放" },
-						{ value: "closed", label: "已关闭 / 合并" },
+						{
+							value: "closed",
+							label: kind === "issue" ? "已关闭" : "已关闭 / 合并",
+						},
 						{ value: "all", label: "全部" },
 					]}
 				/>
@@ -751,11 +761,7 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 														? "开放"
 														: "已关闭"}
 										</span>
-										{pr ? (
-											<PrDetails pr={pr} />
-										) : (
-											<ExternalLink url={item.url}>{item.title}</ExternalLink>
-										)}
+										<WorkItemDetails item={item} label={pr ? "PR" : "Issue"} />
 									</div>
 									<div className="worktree-meta">
 										<span className="muted">#{item.number}</span>

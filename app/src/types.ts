@@ -165,8 +165,10 @@ export interface IssueInfo {
 	state: string;
 	labels: LabelInfo[];
 	assignee: string | null;
+	user: string;
 	url: string;
 	createdAt: string;
+	body: string | null;
 }
 
 export interface PrInfo {
