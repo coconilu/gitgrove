@@ -691,31 +691,102 @@ pub struct CommitInfo {
     pub sha: String,
     pub timestamp: i64,
     pub subject: String,
+    pub author: String,
+    pub added: u32,
+    pub removed: u32,
 }
 
-pub fn commits(path: &Path, offset: u32, limit: u32) -> Result<Vec<CommitInfo>, String> {
-    let output = run_in(path, &[
-        "log", "-z", "--no-show-signature", "--no-decorate", "--format=%H%x00%ct%x00%s",
-        &format!("--skip={offset}"), &format!("--max-count={}", limit.clamp(1, 51)), "--",
-    ]);
-    let log = match output {
-        Ok(log) => log,
+fn history(path: &Path, options: &[&str], range: Option<[i64; 2]>) -> Result<String, String> {
+    let mut args = vec![
+        "log",
+        "--no-show-signature",
+        "--no-decorate",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+    ];
+    args.extend_from_slice(options);
+    let (since, until);
+    if let Some([start, end]) = range {
+        if start < 0 || end <= start || end - start > 16 * 86_400 {
+            return Err("提交日期范围无效".to_string());
+        }
+        since = format!("--since=@{start}");
+        until = format!("--until=@{}", end - 1);
+        args.extend([since.as_str(), until.as_str()]);
+    }
+    args.push("--");
+    match run_in_c_locale(path, &args) {
+        Ok(log) => Ok(log),
         Err(e) => {
             // 只有尚未提交的符号分支允许空历史。其他错误要展示给用户。
             let head = run_in(path, &["symbolic-ref", "-q", "HEAD"]).map_err(|_| e.clone())?;
             if run_in(path, &["for-each-ref", "--count=1", head.trim()])?.is_empty() {
-                return Ok(vec![]);
+                return Ok(String::new());
             }
-            return Err(e);
+            Err(e)
         }
-    };
-    let mut fields = log.split_terminator('\0');
+    }
+}
+
+// 边界由界面按本地自然日提供，夏令时切换的那天也按实际长度统计。
+pub fn activity(path: &Path, days: [i64; 15]) -> Result<[u32; 14], String> {
+    if days.windows(2).any(|pair| pair[1] <= pair[0]) {
+        return Err("提交日期顺序无效".to_string());
+    }
+    let log = history(path, &["--format=%ct"], Some([days[0], days[14]]))?;
+    let mut counts = [0; 14];
+    for line in log.lines() {
+        let timestamp = line.parse::<i64>().map_err(|_| "无法读取提交时间")?;
+        let i = days.partition_point(|day| *day <= timestamp);
+        if (1..=14).contains(&i) {
+            counts[i - 1] += 1;
+        }
+    }
+    Ok(counts)
+}
+
+pub fn commits(
+    path: &Path,
+    offset: u32,
+    limit: u32,
+    range: Option<[i64; 2]>,
+) -> Result<Vec<CommitInfo>, String> {
+    let log = history(
+        path,
+        &[
+            "--shortstat",
+            "--diff-merges=first-parent",
+            "--format=%x00%H%x00%ct%x00%an%x00%s%x00",
+            &format!("--skip={offset}"),
+            &format!("--max-count={}", limit.clamp(1, 51)),
+        ],
+        range,
+    )?;
+    // NUL 只出现在字段边界。短统计使用 C locale，空提交不会产生统计行。
+    let mut fields = log.split('\0').skip(1);
     let mut list = Vec::new();
-    while let (Some(sha), Some(time), Some(subject)) = (fields.next(), fields.next(), fields.next()) {
+    while let (Some(sha), Some(time), Some(author), Some(subject), Some(stats)) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) {
+        let count = |name: &str| {
+            stats
+                .split(',')
+                .find(|s| s.contains(name))
+                .and_then(|s| s.split_whitespace().next()?.parse::<u32>().ok())
+                .unwrap_or(0)
+        };
         list.push(CommitInfo {
             sha: sha.to_string(),
             timestamp: time.parse().map_err(|_| "无法读取提交时间")?,
             subject: subject.chars().take(512).collect(),
+            author: author.chars().take(96).collect(),
+            added: count("insertion"),
+            removed: count("deletion"),
         });
     }
     Ok(list)

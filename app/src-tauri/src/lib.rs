@@ -1,4 +1,5 @@
 mod agents;
+mod diff;
 mod fsx;
 mod git;
 mod github;
@@ -13,7 +14,12 @@ mod window_theme;
 use std::sync::Mutex;
 
 use tauri::Manager;
-use tauri_plugin_window_state::StateFlags;
+use tauri_plugin_window_state::{StateFlags, WindowExt};
+
+// 从托盘退出时可能处于隐藏状态。启动只恢复几何和外观，显式显示一次。
+fn window_state_flags() -> StateFlags {
+    StateFlags::all() & !StateFlags::VISIBLE
+}
 
 pub struct AppState {
     pub token: Mutex<Option<String>>,
@@ -81,14 +87,11 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        // 窗口状态记忆：持久化主窗口尺寸/位置/最大化状态，启动时恢复。
-        // 剔除 VISIBLE：关闭按钮是隐藏进托盘而非销毁，若持久化可见性，
-        // 从托盘退出时会把 visible=false 写入状态，下次启动窗口直接不显示。
-        // 插件恢复位置时会校验与当前显示器的交集，拔掉副屏后落在屏幕外
-        // 会自动回退到可见位置（见 tauri-plugin-window-state restore_state）。
+        // 将恢复和首次显示放在同一个 setup 回调，避免先展示配置中的默认尺寸。
         .plugin(
             tauri_plugin_window_state::Builder::new()
-                .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
+                .with_state_flags(window_state_flags())
+                .skip_initial_state("main")
                 .build(),
         )
         .manage(AppState {
@@ -98,15 +101,17 @@ pub fn run() {
             pm: Mutex::new(pm_store),
         })
         .setup(|app| {
-            #[cfg(windows)]
-            {
-                if let Some(window) = app.get_webview_window("main") {
-                    window_theme::apply(&window);
-                }
-            }
-
             setup_tray(app)?;
-
+            if let Some(window) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                window_theme::apply(&window);
+                // 恢复失败也必须显示；插件负责检查保存的位置是否还在当前显示器内。
+                if let Err(error) = window.restore_state(window_state_flags()) {
+                    eprintln!("恢复窗口状态失败：{error}");
+                }
+                window.show()?;
+                let _ = window.set_focus();
+            }
             Ok(())
         })
         // 关闭拦截：点 X 不退出，隐藏进托盘；托盘「退出」走 app.exit，
@@ -163,6 +168,8 @@ pub fn run() {
             fsx::read_file_preview,
             fsx::checkout_status,
             fsx::checkout_commits,
+            fsx::checkout_activity,
+            diff::checkout_patch,
             fsx::search_checkout_files,
             fsx::allow_asset_scope,
             fsx::trash_path,
@@ -195,4 +202,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[test]
+fn startup_restores_geometry_without_restoring_hidden_tray_state() {
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    let main = &config["app"]["windows"][0];
+    assert_eq!(main["label"], "main");
+    assert_eq!(main["visible"], false);
+    assert_eq!(main["backgroundColor"], "#0d1117");
+    let flags = window_state_flags();
+    assert!(flags.contains(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED));
+    assert!(!flags.contains(StateFlags::VISIBLE));
 }
