@@ -79,6 +79,17 @@ fn find_project<'a>(store: &'a store::Store, id: &str) -> Result<&'a StoredProje
         .ok_or_else(|| format!("项目不存在: {id}"))
 }
 
+// Windows 临时目录可能使用 8.3 短名，而 Git 返回长路径。验证失败时不能放行。
+fn same_directory(left: &Path, right: &Path) -> bool {
+    if !left.is_absolute() || !right.is_absolute() {
+        return false;
+    }
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// 由存储的项目 + git worktree list 组装完整 Project
 fn build_project(sp: &StoredProject) -> Project {
     let main = PathBuf::from(&sp.local_path);
@@ -633,10 +644,8 @@ fn pr_branches(main: &Path, path: &Path, expected: &str, expected_base: &str) ->
     if branch.is_empty() || branch != expected || base != expected_base || branch == base {
         return Err("来源或目标分支已变化，或与默认分支相同。请刷新后重试。".into());
     }
-    let key = store::normalize_path_key(&path.to_string_lossy());
     if !git::worktree_list(main)?.iter().any(|wt| {
-        store::normalize_path_key(&wt.path.to_string_lossy()) == key
-            && wt.branch.as_deref() == Some(branch.as_str())
+        wt.branch.as_deref() == Some(branch.as_str()) && same_directory(&wt.path, path)
     }) {
         return Err("工作树已变化，请刷新后重试。".into());
     }

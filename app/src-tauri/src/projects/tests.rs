@@ -47,6 +47,24 @@ impl Drop for Repo {
 }
 
 #[test]
+fn equivalent_paths_are_accepted_but_unknown_paths_are_not() {
+    let repo = Repo::new();
+    let absolute = repo.main.canonicalize().unwrap();
+    assert!(super::same_directory(&absolute, &repo.main));
+    assert!(super::same_directory(
+        &repo.main.join("..").join("main repo"),
+        &repo.main
+    ));
+    assert!(!super::same_directory(&repo.root, &repo.main));
+    let missing = repo.root.join("not-a-checkout");
+    assert!(!super::same_directory(&missing, &missing));
+    assert!(!super::same_directory(
+        std::path::Path::new("."),
+        &repo.main
+    ));
+}
+
+#[test]
 fn no_upstream_and_gone_are_not_synced() {
     let repo = Repo::new();
     repo.commit("initial");

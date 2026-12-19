@@ -1,19 +1,13 @@
-use crate::{git, store};
+use super::same_directory;
+use crate::git;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-
-fn matches_path(left: &Path, right: &Path) -> bool {
-    left.is_absolute()
-        && right.is_absolute()
-        && store::normalize_path_key(&left.to_string_lossy())
-            == store::normalize_path_key(&right.to_string_lossy())
-}
 
 // 不接受仓库子目录、附属工作树或指向别处的历史注册路径作为主仓库。
 pub(super) fn verified_worktrees(main: &Path) -> Result<Vec<git::RawWorktree>, String> {
     let list = git::worktree_list(main)?;
     let primary = list.first().ok_or("无法确认主工作区")?;
-    if !matches_path(main, &primary.path) {
+    if !same_directory(main, &primary.path) {
         return Err(format!(
             "请使用 Git 主工作区根目录：{}",
             primary.path.display()
@@ -24,7 +18,7 @@ pub(super) fn verified_worktrees(main: &Path) -> Result<Vec<git::RawWorktree>, S
 
 fn clean_directory(path: &Path) -> Result<usize, String> {
     let top = git::run_in(path, &["rev-parse", "--show-toplevel"])?;
-    if !matches_path(path, Path::new(top.trim_end_matches(['\r', '\n']))) {
+    if !same_directory(path, Path::new(top.trim_end_matches(['\r', '\n']))) {
         return Err("目录已变化，请刷新后再试".into());
     }
     let status = git::status_porcelain(path)?;
@@ -86,7 +80,7 @@ pub(super) fn check_worktree(main: &Path, path: &Path) -> Result<(), String> {
     let wt = list
         .iter()
         .skip(1)
-        .find(|wt| matches_path(path, &wt.path))
+        .find(|wt| same_directory(path, &wt.path))
         .ok_or("只能移除此项目的附属工作树，请刷新项目")?;
     if wt.locked {
         return Err("工作树已锁定，请先解锁".into());
@@ -104,7 +98,7 @@ pub(super) fn check_worktree(main: &Path, path: &Path) -> Result<(), String> {
         path,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
-    if !matches_path(
+    if !same_directory(
         &main.join(".git"),
         Path::new(admin.trim_end_matches(['\r', '\n'])),
     ) {
