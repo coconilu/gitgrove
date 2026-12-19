@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import * as api from "../api";
 import { pullCheckout } from "../api-sync";
-import { CI_LABELS, trackingText, worktreePath } from "../navigation";
+import { CI_LABELS, worktreePath } from "../navigation";
 import { useStore } from "../store";
 import type {
 	CheckoutInfo,
@@ -20,6 +20,7 @@ import type {
 	Project,
 	Tracking,
 } from "../types";
+import { trackingText } from "../worktree";
 import IconButton from "./IconButton";
 import { OpenInMenu } from "./OpenInMenu";
 import {

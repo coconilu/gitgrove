@@ -3,16 +3,10 @@ import { ArrowUpRight, RefreshCw, X } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 import * as api from "../api";
 import { fetchProject, pullCheckout } from "../api-sync";
-import {
-	branchRun,
-	ciStatus,
-	matchesWorkItem,
-	prSourceCheckout,
-	TAB_LABELS,
-	TABS,
-} from "../navigation";
+import { ciStatus, TAB_LABELS, TABS } from "../navigation";
 import { activeCheckout, readPrFilter, useStore } from "../store";
-import type { CiStatus, IssueInfo, PrInfo, Project } from "../types";
+import type { CiStatus, IssueInfo, PrInfo, Project, RunInfo } from "../types";
+import { branchRun, matchesWorkItem, prSourceCheckout } from "../worktree";
 import { abText, CiBadge, LinkBadge, newWorktree } from "./CheckoutActions";
 import IconButton from "./IconButton";
 import MarkdownView from "./MarkdownView";
@@ -748,7 +742,7 @@ function Actions({ p }: { p: Project }) {
 				: Promise.resolve(null),
 		{ cache: true },
 	);
-	const runs = useResource(
+	const runs = useResource<RunInfo[]>(
 		p.id + ":workflow-runs:" + workflow?.id,
 		() =>
 			gh && workflow

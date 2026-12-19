@@ -16,9 +16,10 @@ import {
 import { useState } from "react";
 import appIcon from "../../src-tauri/icons/64x64.png";
 import * as api from "../api";
-import { activeCheckout, branchRun, selectionProject } from "../navigation";
+import { activeCheckout, selectionProject } from "../navigation";
 import { useStore } from "../store";
 import type { CheckoutInfo, Project } from "../types";
+import { branchRun } from "../worktree";
 import {
 	addLocalFolder,
 	LinkBadge,

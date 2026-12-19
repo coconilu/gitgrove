@@ -4,7 +4,7 @@ import test from "node:test";
 
 register("./ts-resolution-loader.mjs", import.meta.url);
 const { branchRun, trackingText, matchesWorkItem, prSourceCheckout } =
-	await import("../src/navigation.ts");
+	await import("../src/worktree.ts");
 const { useStore } = await import("../src/store.ts");
 const main = { id: "main", branch: "main", isPrimary: true };
 const task = { id: "wt", branch: "fix/47-login", upstream: "tracked" };

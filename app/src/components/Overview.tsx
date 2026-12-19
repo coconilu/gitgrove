@@ -18,14 +18,10 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import * as api from "../api";
-import {
-	activeCheckout,
-	branchRun,
-	CI_LABELS,
-	trackingText,
-} from "../navigation";
+import { activeCheckout, CI_LABELS } from "../navigation";
 import { useStore } from "../store";
 import type { BranchRun, CheckoutInfo, Project } from "../types";
+import { branchRun, trackingText } from "../worktree";
 import {
 	canCreatePr,
 	LinkBadge,
