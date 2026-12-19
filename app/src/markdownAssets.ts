@@ -284,13 +284,27 @@ function escapeAttr(val: string): string {
 		.replaceAll(">", "&gt;");
 }
 
+// 远端正文不能解析到 WebView 自身或读本地预览已获授权的 asset 资源。
+function remoteMarkdownUrl(raw: string, base: string, image: boolean) {
+	try {
+		const url = new URL(raw, base);
+		if (url.protocol !== "https:" && (image || url.protocol !== "http:"))
+			return null;
+		if (url.hostname === "localhost" || url.hostname.endsWith(".localhost"))
+			return null;
+		return url.href;
+	} catch {
+		return null;
+	}
+}
+
 /**
  * 基于引号感知词法扫描与标签/属性白名单的 Markdown HTML 消毒器：
  * - 正确处理属性值引号内含 `>` 的情况，不会提前截断标签；
  * - 仅放行白名单标签与白名单属性（剥离所有 on* 事件、style、form、script、iframe、svg 等）；
  * - 对 href/src 先做 HTML 字符实体解码（含十进制/十六进制实体）再校验协议白名单。
  */
-export function sanitizeMarkdownHtml(html: string): string {
+export function sanitizeMarkdownHtml(html: string, remoteUrl?: string): string {
 	let out = "";
 	let i = 0;
 	let skipUntilTag: string | null = null;
@@ -361,7 +375,13 @@ export function sanitizeMarkdownHtml(html: string): string {
 		let attrStr = "";
 		for (const [k, v] of attrs) {
 			if (!GLOBAL_ATTRS.has(k) && !allowedForTag?.has(k)) continue;
+			if (remoteUrl !== undefined && k === "target") continue;
 			if (k === "href" || k === "src") {
+				if (remoteUrl !== undefined) {
+					const url = remoteMarkdownUrl(v, remoteUrl, k === "src");
+					if (url) attrStr += ` ${k}="${escapeAttr(url)}"`;
+					continue;
+				}
 				if (!isSafeUri(v, k === "src")) {
 					if (k === "href") attrStr += ' href="#"';
 					continue;

@@ -179,6 +179,7 @@ export interface PrInfo {
 	headRef: string;
 	url: string;
 	createdAt: string;
+	body: string | null;
 }
 
 export interface BranchInfo {

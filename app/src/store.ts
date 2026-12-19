@@ -53,6 +53,7 @@ type Layout = {
 	/** 持久化展开中的项目 id：缺省（未记录）即收起，坏数据整体丢弃。 */
 	expandedProjects: string[];
 	groupBy: "repo" | "status";
+	prFilter: "open" | "closed" | "all";
 };
 const defaultLayout: Layout = {
 	sidebarOpen: true,
@@ -61,7 +62,11 @@ const defaultLayout: Layout = {
 	filesWidth: 280,
 	expandedProjects: [],
 	groupBy: "repo",
+	prFilter: "open",
 };
+export function readPrFilter(value: unknown): Layout["prFilter"] {
+	return value === "closed" || value === "all" ? value : "open";
+}
 /** 展开记录 → 持久化的展开 id 集合（顺序稳定，去重）。 */
 export function expandedIds(expanded: Record<string, boolean>): string[] {
 	return [...new Set(Object.keys(expanded).filter((id) => expanded[id]))];
@@ -97,6 +102,7 @@ function readLayout(): Layout {
 				: 280,
 			expandedProjects: readExpandedProjects(value.expandedProjects),
 			groupBy: value.groupBy === "status" ? "status" : "repo",
+			prFilter: readPrFilter(value.prFilter),
 		};
 	} catch {
 		return defaultLayout;
