@@ -685,8 +685,10 @@ pub struct IssueInfo {
     pub state: String,
     pub labels: Vec<LabelInfo>,
     pub assignee: Option<String>,
+    pub user: String,
     pub url: String,
     pub created_at: String,
+    pub body: Option<String>,
 }
 
 #[tauri::command]
@@ -700,26 +702,54 @@ pub async fn list_issues(state: State<'_, AppState>, owner: String, repo: String
         &[("state", "all"), ("per_page", "100")],
     )
     .await?;
-    let mut out = Vec::new();
-    for i in v.as_array().cloned().unwrap_or_default() {
-        if i.get("pull_request").is_some() {
-            continue; // issues 端点混入 PR，过滤掉
-        }
-        out.push(IssueInfo {
+    Ok(parse_issues(&v))
+}
+
+fn parse_issues(v: &Value) -> Vec<IssueInfo> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i.get("pull_request").is_none()) // issues 端点混入 PR，过滤掉
+        .map(|i| IssueInfo {
             number: i["number"].as_u64().unwrap_or(0),
             title: i["title"].as_str().unwrap_or("").into(),
             state: i["state"].as_str().unwrap_or("open").into(),
-            labels: parse_labels(&i),
+            labels: parse_labels(i),
             assignee: i["assignees"][0]["login"].as_str().map(|s| s.to_string()),
+            user: i["user"]["login"].as_str().unwrap_or("").into(),
             url: i["html_url"].as_str().unwrap_or("").into(),
             created_at: i["created_at"].as_str().unwrap_or("").into(),
-        });
-    }
-    Ok(out)
+            body: i["body"].as_str().map(str::to_owned),
+        })
+        .collect()
+}
+
+#[test]
+fn issue_list_keeps_author_and_markdown_but_excludes_pull_requests() {
+    let body = "## 复现步骤\r\n\r\n- [x] 打开 **Issues**";
+    let issues = parse_issues(&json!([
+        {
+            "number": 7, "user": { "login": "author" }, "body": body,
+            "created_at": "2026-01-02T00:00:00Z", "labels": [{ "name": "bug" }],
+            "assignees": [{ "login": "reviewer" }]
+        },
+        { "number": 8, "pull_request": {}, "body": "PR" },
+        { "number": 9, "state": "closed", "body": null, "user": null }
+    ]));
+    assert_eq!(issues.len(), 2);
+    let payload = serde_json::to_value(issues).unwrap();
+    assert_eq!(payload[0]["user"], "author");
+    assert_eq!(payload[0]["assignee"], "reviewer");
+    assert_eq!(payload[0]["labels"][0]["name"], "bug");
+    assert_eq!(payload[0]["body"], body);
+    assert_eq!(payload[0]["createdAt"], "2026-01-02T00:00:00Z");
+    assert_eq!(payload[1]["number"], 9);
+    assert_eq!(payload[1]["user"], "");
+    assert_eq!(payload[1].get("body"), Some(&Value::Null));
 }
 
 /// pm_sync_github 用：issue 首页全量（open + closed，按 created 倒序，100 条），
-/// 比 IssueInfo 多带 closed_at / body / assignees 供同步策略用
+/// 比 IssueInfo 多带 closed_at 和完整的 assignees 供同步策略用
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncIssue {

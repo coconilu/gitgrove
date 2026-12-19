@@ -45,6 +45,7 @@ export interface DialogState {
 	) => void | Promise<void>;
 	onSecondary?: () => void | Promise<void>;
 }
+type WorkItemFilter = "open" | "closed" | "all";
 type Layout = {
 	sidebarOpen: boolean;
 	filesOpen: boolean;
@@ -53,7 +54,8 @@ type Layout = {
 	/** 持久化展开中的项目 id：缺省（未记录）即收起，坏数据整体丢弃。 */
 	expandedProjects: string[];
 	groupBy: "repo" | "status";
-	prFilter: "open" | "closed" | "all";
+	issueFilter: WorkItemFilter;
+	prFilter: WorkItemFilter;
 };
 const initialWidth = typeof window === "undefined" ? 1280 : window.innerWidth;
 const defaultLayout: Layout = {
@@ -63,9 +65,11 @@ const defaultLayout: Layout = {
 	filesWidth: Math.round(Math.min(360, Math.max(260, initialWidth * 0.215))),
 	expandedProjects: [],
 	groupBy: "repo",
+	issueFilter: "open",
 	prFilter: "open",
 };
-export function readPrFilter(value: unknown): Layout["prFilter"] {
+// Issues 沿用 PR 的三个状态值，两个偏好分别校验、独立回退。
+export function readPrFilter(value: unknown): WorkItemFilter {
 	return value === "closed" || value === "all" ? value : "open";
 }
 /** 展开记录 → 持久化的展开 id 集合（顺序稳定，去重）。 */
@@ -106,6 +110,7 @@ function readLayout(): Layout {
 				: defaultLayout.filesWidth,
 			expandedProjects: readExpandedProjects(value.expandedProjects),
 			groupBy: value.groupBy === "status" ? "status" : "repo",
+			issueFilter: readPrFilter(value.issueFilter),
 			prFilter: readPrFilter(value.prFilter),
 		};
 	} catch {
