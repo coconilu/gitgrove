@@ -80,7 +80,7 @@ fn find_project<'a>(store: &'a store::Store, id: &str) -> Result<&'a StoredProje
 }
 
 // Windows 临时目录可能使用 8.3 短名，而 Git 返回长路径。验证失败时不能放行。
-fn same_directory(left: &Path, right: &Path) -> bool {
+pub(crate) fn same_directory(left: &Path, right: &Path) -> bool {
     if !left.is_absolute() || !right.is_absolute() {
         return false;
     }

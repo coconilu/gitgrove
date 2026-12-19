@@ -1,5 +1,14 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpRight, RefreshCw, X } from "lucide-react";
+import {
+	ArrowUpRight,
+	CircleDot,
+	CirclePlay,
+	GitFork,
+	GitPullRequest,
+	LayoutDashboard,
+	RefreshCw,
+	X,
+} from "lucide-react";
 import { memo, useEffect, useState } from "react";
 import * as api from "../api";
 import { fetchProject, pullCheckout } from "../api-sync";
@@ -12,7 +21,6 @@ import IconButton from "./IconButton";
 import MarkdownView from "./MarkdownView";
 import { relTime } from "./MyGitHub";
 import Overview from "./Overview";
-import PmPanel from "./pm/PmPanel";
 import { ResourceState, useResource } from "./ResourceState";
 import {
 	DialogClose,
@@ -24,20 +32,32 @@ import {
 } from "./ui/dialog";
 import { Select } from "./ui/select";
 
+const TAB_ICONS = {
+	Overview: LayoutDashboard,
+	"Worktrees & Branches": GitFork,
+	Issues: CircleDot,
+	"Pull Requests": GitPullRequest,
+	Actions: CirclePlay,
+};
+
 export function ProjectTabs() {
 	const { tab, setTab, sel } = useStore();
 	return (
 		<nav className="tabs" aria-label="项目页面">
-			{TABS.map((t) => (
-				<button
-					key={t}
-					className={"tab" + (tab === t ? " on" : "")}
-					aria-current={tab === t ? "page" : undefined}
-					onClick={() => setTab(t)}
-				>
-					{TAB_LABELS[t]}
-				</button>
-			))}
+			{TABS.map((t) => {
+				const Icon = TAB_ICONS[t];
+				return (
+					<button
+						key={t}
+						className={"tab" + (tab === t ? " on" : "")}
+						aria-current={tab === t ? "page" : undefined}
+						onClick={() => setTab(t)}
+					>
+						<Icon size={15} aria-hidden />
+						{TAB_LABELS[t]}
+					</button>
+				);
+			})}
 			{sel?.kind === "file" && (
 				<span className="preview-indicator">文件预览</span>
 			)}
@@ -55,7 +75,6 @@ export default function ProjectDetail({ p }: { p: Project }) {
 			{tab === "Worktrees & Branches" && <Worktrees p={p} />}
 			{tab === "Issues" && <WorkItems p={p} kind="issue" />}
 			{tab === "Pull Requests" && <WorkItems p={p} kind="pr" />}
-			{tab === "Projects" && <PmPanel p={p} />}
 			{tab === "Actions" && <Actions p={p} />}
 		</div>
 	);

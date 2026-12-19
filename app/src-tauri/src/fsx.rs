@@ -61,9 +61,22 @@ pub async fn checkout_status(path: String) -> Result<git::StatusMap, String> {
 }
 
 #[tauri::command]
-pub async fn checkout_commits(path: String, offset: u32, limit: u32) -> Result<Vec<git::CommitInfo>, String> {
-    tokio::task::spawn_blocking(move || git::commits(Path::new(&path), offset, limit))
-        .await.map_err(|e| e.to_string())?
+pub async fn checkout_commits(
+    path: String,
+    offset: u32,
+    limit: u32,
+    range: Option<[i64; 2]>,
+) -> Result<Vec<git::CommitInfo>, String> {
+    tokio::task::spawn_blocking(move || git::commits(Path::new(&path), offset, limit, range))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn checkout_activity(path: String, days: [i64; 15]) -> Result<[u32; 14], String> {
+    tokio::task::spawn_blocking(move || git::activity(Path::new(&path), days))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

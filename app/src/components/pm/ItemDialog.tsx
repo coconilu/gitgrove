@@ -15,6 +15,7 @@ import {
 import { Input, Textarea } from "../ui/input";
 import { Select } from "../ui/select";
 import {
+	type BoardFilter,
 	doneStatusId,
 	PRIORITIES,
 	PRIORITY_LABELS,
@@ -32,7 +33,7 @@ interface ItemDialogProps {
 	statuses: PmStatusDef[];
 	milestones: PmMilestoneWithStats[];
 	repoOptions: string[];
-	defaultRepoPath: string;
+	defaultFilter: BoardFilter;
 	onClose: () => void;
 	onCreate: (input: PmNewItem) => Promise<void>;
 	onUpdate: (item: PmItem) => Promise<void>;
@@ -46,7 +47,7 @@ export default function ItemDialog({
 	statuses,
 	milestones,
 	repoOptions,
-	defaultRepoPath,
+	defaultFilter,
 	onClose,
 	onCreate,
 	onUpdate,
@@ -57,10 +58,18 @@ export default function ItemDialog({
 	const [status, setStatus] = useState(
 		item?.status ?? presetStatus ?? statuses[0]?.id ?? "backlog",
 	);
-	const [priority, setPriority] = useState(item?.priority ?? "none");
-	const [milestoneId, setMilestoneId] = useState(item?.milestoneId ?? NONE);
-	const [labels, setLabels] = useState((item?.labels ?? []).join(", "));
-	const [repoPath, setRepoPath] = useState(item?.repoPath ?? NONE);
+	const [priority, setPriority] = useState(
+		item?.priority ?? defaultFilter.priority ?? "none",
+	);
+	const [milestoneId, setMilestoneId] = useState(
+		(item ? item.milestoneId : defaultFilter.milestoneId) ?? NONE,
+	);
+	const [labels, setLabels] = useState(
+		item ? item.labels.join(", ") : (defaultFilter.label ?? ""),
+	);
+	const [repoPath, setRepoPath] = useState(
+		(item ? item.repoPath : defaultFilter.repoPath) ?? NONE,
+	);
 	const [branch, setBranch] = useState(item?.branch ?? "");
 	const [dueDate, setDueDate] = useState(item?.dueDate ?? "");
 	const [error, setError] = useState("");
@@ -214,8 +223,7 @@ export default function ItemDialog({
 									{ value: NONE, label: "无" },
 									...repoOptions.map((r) => ({
 										value: r,
-										label:
-											repoName(r) + (r === defaultRepoPath ? "（当前）" : ""),
+										label: repoName(r),
 									})),
 								]}
 							/>

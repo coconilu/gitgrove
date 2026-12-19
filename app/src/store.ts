@@ -169,6 +169,7 @@ interface AppState {
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let dialogInstance = 0;
 let projectsRequest = 0;
+let authRequest = 0;
 let reposRequest = 0;
 const ciRequests = new Map<string, number>();
 const statusRequests = new Map<string, number>();
@@ -212,26 +213,26 @@ export const useStore = create<AppState>((set, get) => ({
 	workItemFocus: null,
 	init: async () => get().reloadAuth(),
 	reloadAuth: async () => {
-		try {
-			const auth = await api.authStatus();
-			if (auth.loggedIn) {
-				set({ auth, authLoaded: true });
-				await Promise.all([get().refreshProjects(), get().refreshMyRepos()]);
-			} else {
-				reposRequest++;
-				set({
-					auth,
-					myRepos: null,
-					ci: {},
-					dialog: null,
-				});
-				await get().refreshProjects();
-				set({ authLoaded: true });
-			}
-		} catch {
-			await get().refreshProjects();
-			set({ auth: null, authLoaded: true });
+		// 本地项目不依赖 GitHub。等两边都完成再决定是否展示登录页。
+		const request = ++authRequest;
+		const projects = get().refreshProjects();
+		const auth = await api.authStatus().catch(() => null);
+		if (request !== authRequest) return;
+		if (auth?.loggedIn) {
+			set({ auth });
+			void get().refreshMyRepos();
+		} else {
+			reposRequest++;
+			set({
+				auth,
+				myRepos: null,
+				ci: {},
+				reposLoading: false,
+				dialog: get().authLoaded ? null : get().dialog,
+			});
 		}
+		await projects;
+		if (request === authRequest) set({ authLoaded: true });
 	},
 	refreshProjects: async (keepSel = true) => {
 		const request = ++projectsRequest;

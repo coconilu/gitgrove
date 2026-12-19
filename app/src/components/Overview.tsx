@@ -8,6 +8,7 @@ import {
 	ChevronRight,
 	CircleDot,
 	Copy,
+	CornerDownRight,
 	FileDiff,
 	FolderOpen,
 	GitBranch,
@@ -15,13 +16,15 @@ import {
 	GitPullRequest,
 	Layers,
 	RefreshCw,
+	X,
 } from "lucide-react";
 import { useState } from "react";
 import * as api from "../api";
+import { fileIconUrl } from "../fileIcons";
 import { activeCheckout, CI_LABELS } from "../navigation";
 import { useStore } from "../store";
 import type { BranchRun, CheckoutInfo, Project } from "../types";
-import { branchRun, trackingText } from "../worktree";
+import { activityDays, branchRun, trackingText } from "../worktree";
 import {
 	canCreatePr,
 	LinkBadge,
@@ -32,6 +35,7 @@ import {
 import IconButton from "./IconButton";
 import MarkdownView from "./MarkdownView";
 import { relTime } from "./MyGitHub";
+import PatchPreview from "./PatchPreview";
 import { ResourceState, useResource } from "./ResourceState";
 
 function copy(value: string, label: string) {
@@ -42,20 +46,129 @@ function copy(value: string, label: string) {
 	);
 }
 
-function RecentCommits({ c }: { c: CheckoutInfo }) {
+function WorkingChanges({ p, c }: { p: Project; c: CheckoutInfo }) {
+	const { statusMaps, statusErrors, showFiles, setSel } = useStore();
+	const files = statusMaps[c.id]?.changes;
+	const [opened, setOpened] = useState<string | null>(null);
+	const [expanded, setExpanded] = useState(false);
+	if (!files?.length || statusErrors[c.id]) return null;
+	return (
+		<section className="overview-changes">
+			<div className="overview-heading">
+				<h3>
+					本地改动 <span className="count-pill">{files.length}</span>
+				</h3>
+				<button className="overview-link" onClick={() => showFiles("changes")}>
+					在文件面板查看 <ArrowUpRight size={14} aria-hidden />
+				</button>
+			</div>
+			<div className="change-list">
+				{files.slice(0, expanded ? 100 : 3).map((file) => {
+					const active = opened === file.path;
+					const name = file.path.split("/").pop() ?? file.path;
+					return (
+						<div key={file.path} className="change-item">
+							<div className="change-row">
+								<button
+									className="activity-trigger"
+									title={file.path}
+									aria-expanded={active}
+									onClick={() => setOpened(active ? null : file.path)}
+								>
+									<ChevronRight size={15} aria-hidden />
+									<img width={16} height={16} src={fileIconUrl(name)} alt="" />
+									<strong>{name}</strong>
+									<span className="file-location">
+										{file.path.slice(0, -name.length)}
+									</span>
+									<span className={"file-state " + file.code}>
+										{file.code === "D"
+											? "删除"
+											: file.code === "A"
+												? "新增"
+												: "修改"}
+									</span>
+								</button>
+								{file.code !== "D" && (
+									<IconButton
+										label={"预览文件 " + name}
+										icon={CornerDownRight}
+										onClick={() =>
+											setSel({
+												kind: "file",
+												co: c.id,
+												key: c.id + "/" + file.path,
+											})
+										}
+									/>
+								)}
+							</div>
+							{active && (
+								<PatchPreview
+									projectId={p.id}
+									c={c}
+									target={{ kind: "file", path: file.path }}
+									refreshKey={files}
+								/>
+							)}
+						</div>
+					);
+				})}
+				{files.length > 3 && (
+					<button
+						className="activity-more"
+						onClick={() => setExpanded(!expanded)}
+					>
+						{expanded
+							? "收起"
+							: files.length > 100
+								? "展开前 100 项"
+								: "展开其余 " + (files.length - 3) + " 项"}
+					</button>
+				)}
+			</div>
+		</section>
+	);
+}
+
+function RecentCommits({ p, c }: { p: Project; c: CheckoutInfo }) {
 	const [page, setPage] = useState<number | null>(null);
+	const [opened, setOpened] = useState<string | null>(null);
+	const [day, setDay] = useState<number | null>(null);
+	const days = activityDays(new Date());
+	const index = day === null ? -1 : days.indexOf(day);
+	const range: [number, number] | null =
+		index >= 0 && index < 14 ? [days[index], days[index + 1]] : null;
+	const activity = useResource(
+		JSON.stringify(["activity", c.id, c.branch, days[0]]),
+		() => api.checkoutActivity(c.path, days),
+		{ refreshKey: c },
+	);
+	const pickDay = (value: number | null) => {
+		setDay(value === day ? null : value);
+		setPage(null);
+		setOpened(null);
+	};
 	const size = page === null ? 3 : 20;
 	const offset = (page ?? 0) * size;
 	const result = useResource(
-		JSON.stringify(["commits", c.id, c.branch, offset, size]),
-		() => api.checkoutCommits(c.path, offset, size + 1),
+		JSON.stringify(["commits", c.id, c.branch, offset, size, range]),
+		() => api.checkoutCommits(c.path, offset, size + 1, range),
 		{ refreshKey: c },
 	);
 	const list = result.data ?? [];
 	return (
 		<section className="overview-history">
-			<div className="overview-heading">
+			<div className="overview-heading history-heading">
 				<h3>最近提交</h3>
+				{activity.data && (
+					<HistoryDays
+						days={days}
+						counts={activity.data}
+						selected={range?.[0] ?? null}
+						pickDay={pickDay}
+					/>
+				)}
 				{(list.length > size || page !== null) && (
 					<button
 						className="overview-link"
@@ -73,24 +186,60 @@ function RecentCommits({ c }: { c: CheckoutInfo }) {
 				</p>
 			) : (
 				<ol className="commit-list">
-					{list.slice(0, size).map((commit) => {
+					{list.slice(0, size).map((commit, idx) => {
 						const date = new Date(commit.timestamp * 1000).toISOString();
+						const active = opened === commit.sha;
 						return (
 							<li key={commit.sha}>
-								<GitCommitHorizontal size={19} aria-hidden />
-								<span className="commit-subject" title={commit.subject}>
-									{commit.subject || "（无提交说明）"}
-								</span>
-								<button
-									className="overview-link"
-									title={"复制提交哈希 " + commit.sha}
-									onClick={() => copy(commit.sha, "提交哈希")}
-								>
-									{commit.sha.slice(0, 7)}
-								</button>
-								<time dateTime={date} title={new Date(date).toLocaleString()}>
-									{relTime(date)}
-								</time>
+								<div className="commit-row">
+									<button
+										className="activity-trigger"
+										aria-expanded={active}
+										onClick={() => setOpened(active ? null : commit.sha)}
+										title={commit.subject}
+									>
+										<GitCommitHorizontal size={18} aria-hidden />
+										<span className="commit-info">
+											<span className="commit-subject">
+												{commit.subject || "（无提交说明）"}
+											</span>
+											<span className="commit-byline">
+												{!range && offset + idx === 0 && <strong>HEAD</strong>}
+												{commit.author} · {relTime(date)}
+											</span>
+										</span>
+										<span className="line-counts">
+											<span>+{commit.added}</span>
+											<span>−{commit.removed}</span>
+										</span>
+									</button>
+									<button
+										className="overview-link"
+										title={"复制提交哈希 " + commit.sha}
+										onClick={() => copy(commit.sha, "提交哈希")}
+									>
+										{commit.sha.slice(0, 7)}
+									</button>
+									<button
+										className="commit-chevron"
+										title={active ? "收起提交差异" : "展开提交差异"}
+										aria-label={
+											(active ? "收起提交差异 " : "展开提交差异 ") +
+											commit.sha.slice(0, 7)
+										}
+										aria-expanded={active}
+										onClick={() => setOpened(active ? null : commit.sha)}
+									>
+										<ChevronRight size={16} aria-hidden />
+									</button>
+								</div>
+								{active && (
+									<PatchPreview
+										projectId={p.id}
+										c={c}
+										target={{ kind: "commit", sha: commit.sha }}
+									/>
+								)}
 							</li>
 						);
 					})}
@@ -116,6 +265,67 @@ function RecentCommits({ c }: { c: CheckoutInfo }) {
 				</div>
 			)}
 		</section>
+	);
+}
+
+function HistoryDays({
+	days,
+	counts,
+	selected,
+	pickDay,
+}: {
+	days: number[];
+	counts: number[];
+	selected: number | null;
+	pickDay: (n: number | null) => void;
+}) {
+	const [hover, setHover] = useState<number | null>(null);
+	const maximum = Math.max(1, ...counts);
+	const total = counts.reduce((a, b) => a + b, 0);
+	const label = (i: number) => {
+		const date = new Date(days[i] * 1000);
+		return `${date.getMonth() + 1} 月 ${date.getDate()} 日 · ${counts[i]} 次`;
+	};
+	if (!total && !selected) return null;
+	return (
+		<div className="history-activity">
+			{selected !== null ? (
+				<button
+					className="history-reset"
+					onClick={() => pickDay(null)}
+					aria-label="清除提交日期筛选"
+				>
+					{label(days.indexOf(selected))}
+					<X size={13} aria-hidden />
+				</button>
+			) : (
+				<span>{hover === null ? `近 14 天 · ${total} 次` : label(hover)}</span>
+			)}
+			<div className="history-days" role="toolbar" aria-label="按提交日期筛选">
+				{counts.map((count, i) => (
+					<button
+						key={days[i]}
+						aria-label={label(i) + "提交"}
+						aria-pressed={selected === days[i]}
+						disabled={!count}
+						title={label(i) + "提交"}
+						onClick={() => pickDay(days[i])}
+						onMouseEnter={() => setHover(i)}
+						onMouseLeave={() => setHover(null)}
+						onFocus={() => setHover(i)}
+						onBlur={() => setHover(null)}
+					>
+						<span
+							style={{
+								height: count
+									? Math.max(4, Math.round((count / maximum) * 22))
+									: 2,
+							}}
+						/>
+					</button>
+				))}
+			</div>
+		</div>
 	);
 }
 
@@ -170,9 +380,9 @@ function RunSummary({
 			className={"overview-run " + (entry?.status ?? "")}
 			aria-label="当前分支最近一次 Actions 运行"
 		>
-			<RunIcon status={entry?.status} />
 			<div className="grow">
 				<div className="run-title">
+					<RunIcon status={entry?.status} />
 					<strong>CI {label}</strong>
 					<span title={c.branch}>{c.branch}</span>
 					{run && <span>#{run.runNumber}</span>}
@@ -335,7 +545,8 @@ function CheckoutOverview({ p, c }: { p: Project; c: CheckoutInfo }) {
 				</div>
 			</section>
 			{gh && <RunSummary entry={branchRun(ci, c)} c={c} p={p} />}
-			<RecentCommits c={c} />
+			<WorkingChanges p={p} c={c} />
+			<RecentCommits p={p} c={c} />
 			<section className="overview-repo">
 				<h3>仓库概况</h3>
 				<div className="repo-summary">
@@ -372,7 +583,6 @@ function CheckoutOverview({ p, c }: { p: Project; c: CheckoutInfo }) {
 							)}
 						</>
 					)}
-					{!gh && <button onClick={() => setTab("Projects")}>任务看板</button>}
 				</div>
 				{summary.error && (
 					<div role="alert" className="inline-error">

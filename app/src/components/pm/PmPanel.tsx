@@ -1,4 +1,13 @@
-import { RefreshCw } from "lucide-react";
+import {
+	Columns3,
+	ListFilter,
+	Milestone,
+	Plus,
+	RefreshCw,
+	Search,
+	SlidersHorizontal,
+	X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../../api";
 import {
@@ -14,7 +23,6 @@ import type {
 	PmMilestoneWithStats,
 	PmNewItem,
 	PmStatusDef,
-	Project,
 } from "../../types";
 import IconButton from "../IconButton";
 import { ResourceState } from "../ResourceState";
@@ -28,6 +36,7 @@ import MilestoneDialog from "./MilestoneDialog";
 import MilestoneView from "./MilestoneView";
 import {
 	type BoardFilter,
+	boardProjectPaths,
 	DEFAULT_STATUSES,
 	doneStatusId,
 	EMPTY_FILTER,
@@ -37,9 +46,9 @@ import {
 	PRIORITY_LABELS,
 	performEdit,
 	performMove,
-	pmSyncWithTimeout,
 	repoName,
-	syncBannerFromOutcome,
+	syncBoardProjects,
+	syncTargets,
 } from "./model";
 
 export type PmView = "board" | "milestones";
@@ -89,10 +98,22 @@ function usePmSwr<T>(
 }
 
 /** 自研项目管理面板：看板 + 里程碑两个视图，数据本地优先（SQLite via Tauri commands） */
-export default function PmPanel({ p }: { p: Project }) {
+export default function PmPanel({
+	view,
+	setView,
+	filter,
+	setFilter,
+}: {
+	view: PmView;
+	setView: (view: PmView) => void;
+	filter: BoardFilter;
+	setFilter: React.Dispatch<React.SetStateAction<BoardFilter>>;
+}) {
 	const toast = useStore((s) => s.toast);
 	const openDialog = useStore((s) => s.openDialog);
-	const [view, setView] = useState<PmView>("board");
+	const projects = useStore((s) => s.projects);
+	const loggedIn = useStore((s) => !!s.auth?.loggedIn);
+	const [filtersOpen, setFiltersOpen] = useState(false);
 	// 初始 state 直接从模块级缓存播种：缓存命中时首个 commit 就是数据，
 	// 不再先画一帧整屏 loading（PmPanel 随项目/页签重挂载，播种即最新快照）
 	const [items, setItems] = useState<PmItem[] | null>(
@@ -104,7 +125,6 @@ export default function PmPanel({ p }: { p: Project }) {
 	const [statuses, setStatuses] = useState<PmStatusDef[]>(
 		() => peekSwr<PmStatusDef[]>(STATUSES_KEY) ?? DEFAULT_STATUSES,
 	);
-	const [filter, setFilter] = useState<BoardFilter>(EMPTY_FILTER);
 	const [itemDialog, setItemDialog] = useState<{
 		item: PmItem | null;
 		status: string | null;
@@ -115,7 +135,9 @@ export default function PmPanel({ p }: { p: Project }) {
 	const [columnsOpen, setColumnsOpen] = useState(false);
 	const [syncing, setSyncing] = useState(false);
 	/** 同步结果横幅：失败/超时常驻展示（#66 教训：只弹 toast 等于静默吞错） */
-	const [syncBanner, setSyncBanner] = useState<PmSyncBanner | null>(null);
+	const [syncBanner, setSyncBanner] = useState<
+		(PmSyncBanner & { scope: string | null }) | null
+	>(null);
 	// SWR 整表重载代际：手动刷新 / 同步变更后 / 错误重试共用一个信号
 	const [revision, setRevision] = useState(0);
 	/** 本地乐观变更在途深度：>0 时到达的整表刷新一律不落状态。
@@ -176,36 +198,59 @@ export default function PmPanel({ p }: { p: Project }) {
 		if (!statusesStatus.loading) pokeSwr(STATUSES_KEY, statuses);
 	}, [statusesStatus.loading, statuses]);
 
-	/** GitHub 同步后台执行：失败/超时以常驻横幅展示并可重试（只弹 toast 用户
-	 * 会错过，#66 的看板全空就是这么来的）；成功有变更时 toast + 静默重载；
-	 * 同步悬挂由 PM_SYNC_TIMEOUT_MS 收敛放弃等待，永不阻断看板（#61） */
-	const syncInBackground = useCallback(() => {
-		setSyncing(true);
-		void pmSyncWithTimeout(p.id, { syncGithub: api.pmSyncGithub }).then(
-			(outcome) => {
-				setSyncing(false);
-				const banner = syncBannerFromOutcome(outcome);
-				setSyncBanner(banner?.kind === "error" ? banner : null);
-				if (banner?.kind === "changed") {
-					toast(banner.message);
-					// 有变更在途时该读会被暂扣，由变更结束后的 reloadLocal 收口
+	const targets = useMemo(
+		() => (loggedIn ? syncTargets(projects, filter.repoPath) : []),
+		[loggedIn, projects, filter.repoPath],
+	);
+	const syncingRef = useRef(false);
+	const syncInBackground = useCallback(
+		async (manual = false) => {
+			if (syncingRef.current || !targets.length) return;
+			syncingRef.current = true;
+			setSyncing(true);
+			setSyncBanner(null);
+			try {
+				const { errors, changes } = await syncBoardProjects(targets, {
+					syncGithub: api.pmSyncGithub,
+				});
+				if (errors.length)
+					setSyncBanner({
+						kind: "error",
+						message: errors.join("\n"),
+						scope: filter.repoPath,
+					});
+				if (changes) {
+					toast(changes.message);
 					reloadLocal();
-				}
-			},
-		);
-	}, [p.id, reloadLocal, toast]);
+				} else if (manual && !errors.length)
+					toast("已同步 " + targets.length + " 个 GitHub 仓库");
+			} finally {
+				syncingRef.current = false;
+				setSyncing(false);
+			}
+		},
+		[targets, toast, reloadLocal, filter.repoPath],
+	);
 
-	const loggedIn = useStore((s) => Boolean(s.auth?.loggedIn));
-	const hasGithub = p.providerIdentity?.provider === "github" && loggedIn;
+	// 保留单仓后台同步。全局模式不在每次开抽屉时批量导入所有仓库。
+	const autoSynced = useRef<string | null>(null);
 	useEffect(() => {
-		// 本地数据由 SWR 先行渲染（缓存命中立显、无缓存走 SQLite 毫秒级）；
-		// 同步 fire-and-forget，完成/失败/悬挂都不阻塞
-		if (hasGithub) syncInBackground();
-	}, [syncInBackground, hasGithub]);
+		const single = targets.length === 1 ? targets[0].id : null;
+		if (!single) autoSynced.current = null;
+		if (
+			single &&
+			single !== autoSynced.current &&
+			!syncing &&
+			!syncingRef.current
+		) {
+			autoSynced.current = single;
+			void syncInBackground();
+		}
+	}, [targets, syncInBackground, syncing]);
 
 	const refresh = () => {
 		reloadLocal();
-		if (hasGithub) syncInBackground();
+		void syncInBackground(true);
 	};
 
 	/** 变更执行包装：开始即 invalidateSwr 作废受影响 keys 在途的整表读（按
@@ -397,12 +442,10 @@ export default function PmPanel({ p }: { p: Project }) {
 		() => filterItems(items ?? [], filter),
 		[items, filter],
 	);
-	const repoOptions = useMemo(() => {
-		const paths = new Set<string>();
-		for (const i of items ?? []) if (i.repoPath) paths.add(i.repoPath);
-		if (p.localPath) paths.add(p.localPath);
-		return [...paths].sort();
-	}, [items, p.localPath]);
+	const repoOptions = useMemo(
+		() => boardProjectPaths(projects, items ?? []),
+		[items, projects],
+	);
 	const labelOptions = useMemo(
 		() => [...new Set((items ?? []).flatMap((i) => i.labels))].sort(),
 		[items],
@@ -428,18 +471,38 @@ export default function PmPanel({ p }: { p: Project }) {
 	const selectValue = (v: string | null) => v ?? NONE;
 	const fromSelect = (v: string) => (v === NONE ? null : v);
 
+	const filterCount = [
+		filter.milestoneId,
+		filter.label,
+		filter.priority,
+	].filter(Boolean).length;
+	const completed = filtered.filter(
+		(item) => item.status === doneStatusId(statuses),
+	).length;
+	const busy =
+		syncing ||
+		itemsStatus.loading ||
+		itemsStatus.refreshing ||
+		milestonesStatus.loading ||
+		milestonesStatus.refreshing ||
+		statusesStatus.loading ||
+		statusesStatus.refreshing;
+	const syncLabel =
+		targets.length > 1
+			? `同步 ${targets.length} 个仓库`
+			: targets.length === 1
+				? "同步 GitHub"
+				: "刷新本地";
 	return (
 		<div className="pm-panel">
 			<div className="pm-toolbar">
-				<span className="pm-title">
-					项目 · {view === "board" ? "看板" : "里程碑"}
-				</span>
-				<div className="pm-view-switch" role="tablist" aria-label="视图切换">
+				<fieldset className="pm-view-switch" aria-label="视图切换">
 					<button
 						className={"pm-chip" + (view === "board" ? " on" : "")}
 						aria-pressed={view === "board"}
 						onClick={() => setView("board")}
 					>
+						<Columns3 size={15} aria-hidden />
 						看板
 					</button>
 					<button
@@ -447,109 +510,135 @@ export default function PmPanel({ p }: { p: Project }) {
 						aria-pressed={view === "milestones"}
 						onClick={() => setView("milestones")}
 					>
+						<Milestone size={15} aria-hidden />
 						里程碑
 					</button>
-				</div>
-				{view === "board" && (
-					<>
-						<Select
-							aria-label="按里程碑过滤"
-							className="pm-filter"
-							value={selectValue(filter.milestoneId)}
-							onValueChange={(v) => setF({ milestoneId: fromSelect(v) })}
-							options={[
-								{ value: NONE, label: "里程碑: 全部" },
-								...(milestones ?? []).map((m) => ({
-									value: m.id,
-									label: "🏁 " + m.title,
-								})),
-							]}
-						/>
-						<Select
-							aria-label="按仓库过滤"
-							className="pm-filter"
-							value={selectValue(filter.repoPath)}
-							onValueChange={(v) => setF({ repoPath: fromSelect(v) })}
-							options={[
-								{ value: NONE, label: "仓库: 全部" },
-								...repoOptions.map((r) => ({
-									value: r,
-									label: repoName(r),
-								})),
-							]}
-						/>
-						<Select
-							aria-label="按标签过滤"
-							className="pm-filter"
-							value={selectValue(filter.label)}
-							onValueChange={(v) => setF({ label: fromSelect(v) })}
-							options={[
-								{ value: NONE, label: "标签: 全部" },
-								...labelOptions.map((l) => ({ value: l, label: l })),
-							]}
-						/>
-						<Select
-							aria-label="按优先级过滤"
-							className="pm-filter"
-							value={selectValue(filter.priority)}
-							onValueChange={(v) => setF({ priority: fromSelect(v) })}
-							options={[
-								{ value: NONE, label: "优先级: 全部" },
-								...PRIORITIES.map((pr) => ({
-									value: pr,
-									label: PRIORITY_LABELS[pr],
-								})),
-							]}
-						/>
-					</>
-				)}
-				<Input
-					className="pm-search"
-					aria-label="搜索任务"
-					placeholder="搜索任务…"
-					value={filter.search}
-					onChange={(e) => setF({ search: e.target.value })}
-				/>
-				<IconButton
-					label="刷新项目数据"
-					icon={RefreshCw}
-					// 本地加载/后台刷新或 GitHub 同步进行中 → 图标旋转（CSS 侧
-					// .icon-button[aria-busy] 动画，尊重 prefers-reduced-motion）
-					busy={
-						syncing ||
-						itemsStatus.loading ||
-						itemsStatus.refreshing ||
-						milestonesStatus.loading ||
-						milestonesStatus.refreshing ||
-						statusesStatus.loading ||
-						statusesStatus.refreshing
-					}
+				</fieldset>
+				<button
+					className="pm-sync"
 					onClick={refresh}
-				/>
-				{view === "board" && (
+					disabled={busy}
+					aria-busy={busy}
+					title={
+						targets.length
+							? "从 GitHub 同步当前仓库范围的任务"
+							: "重新加载本地任务"
+					}
+				>
+					<RefreshCw size={14} aria-hidden />
+					{syncing ? "正在同步…" : syncLabel}
+				</button>
+				{view === "board" ? (
 					<>
-						<Button size="sm" onClick={() => setColumnsOpen(true)}>
-							列管理
-						</Button>
+						<IconButton
+							label="管理看板列"
+							icon={SlidersHorizontal}
+							onClick={() => setColumnsOpen(true)}
+						/>
 						<Button
 							variant="primary"
-							size="sm"
 							onClick={() => setItemDialog({ item: null, status: null })}
 						>
-							+ 新建任务
+							<Plus size={15} aria-hidden />
+							新建任务
 						</Button>
 					</>
-				)}
-				{view === "milestones" && (
-					<Button
-						variant="primary"
-						size="sm"
-						onClick={() => setMsDialog("new")}
-					>
-						+ 新建里程碑
+				) : (
+					<Button variant="primary" onClick={() => setMsDialog("new")}>
+						<Plus size={15} aria-hidden />
+						新建里程碑
 					</Button>
 				)}
 			</div>
+			<div className="pm-query">
+				<div className="pm-search panel-search">
+					<Search size={15} aria-hidden />
+					<Input
+						type="search"
+						aria-label="搜索任务"
+						placeholder="搜索任务、仓库或 #编号"
+						value={filter.search}
+						onChange={(e) => setF({ search: e.target.value })}
+					/>
+				</div>
+				<Select
+					aria-label="按仓库过滤"
+					className="pm-filter"
+					value={selectValue(filter.repoPath)}
+					onValueChange={(v) => setF({ repoPath: fromSelect(v) })}
+					options={[
+						{ value: NONE, label: "全部仓库" },
+						...repoOptions.map((r) => ({ value: r, label: repoName(r) })),
+					]}
+				/>
+				<Button
+					className={"pm-filter-toggle" + (filterCount ? " active" : "")}
+					aria-expanded={filtersOpen}
+					onClick={() => setFiltersOpen(!filtersOpen)}
+				>
+					<ListFilter size={15} aria-hidden /> 筛选
+					{filterCount > 0 && <span>{filterCount}</span>}
+				</Button>
+				{(filterCount > 0 || filter.repoPath || filter.search) && (
+					<IconButton
+						label="清空筛选"
+						icon={X}
+						onClick={() => setFilter(EMPTY_FILTER)}
+					/>
+				)}
+			</div>
+			{filtersOpen && (
+				<div className="pm-query pm-options">
+					<Select
+						aria-label="按里程碑过滤"
+						className="pm-filter"
+						value={selectValue(filter.milestoneId)}
+						onValueChange={(v) => setF({ milestoneId: fromSelect(v) })}
+						options={[
+							{ value: NONE, label: "全部里程碑" },
+							...(milestones ?? []).map((m) => ({
+								value: m.id,
+								label: m.title,
+							})),
+						]}
+					/>
+					<Select
+						aria-label="按标签过滤"
+						className="pm-filter"
+						value={selectValue(filter.label)}
+						onValueChange={(v) => setF({ label: fromSelect(v) })}
+						options={[
+							{ value: NONE, label: "全部标签" },
+							...labelOptions.map((l) => ({ value: l, label: l })),
+						]}
+					/>
+					<Select
+						aria-label="按优先级过滤"
+						className="pm-filter"
+						value={selectValue(filter.priority)}
+						onValueChange={(v) => setF({ priority: fromSelect(v) })}
+						options={[
+							{ value: NONE, label: "全部优先级" },
+							...PRIORITIES.map((pr) => ({
+								value: pr,
+								label: PRIORITY_LABELS[pr],
+							})),
+						]}
+					/>
+				</div>
+			)}
+			{view === "board" && (
+				<div className="pm-progress">
+					<span>
+						已完成 <strong>{completed}</strong> / {filtered.length}
+					</span>
+					<progress
+						aria-label="筛选结果完成进度"
+						value={completed}
+						max={filtered.length || 1}
+					/>
+				</div>
+			)}
 			{loadError && (
 				<div className="inline-error" role="alert">
 					刷新失败，仍显示上次加载的结果。
@@ -558,7 +647,7 @@ export default function PmPanel({ p }: { p: Project }) {
 					</button>
 				</div>
 			)}
-			{syncBanner?.kind === "error" && (
+			{syncBanner?.kind === "error" && syncBanner.scope === filter.repoPath && (
 				<div className="inline-error" role="alert">
 					<span>{syncBanner.message}</span>
 					<button
@@ -600,7 +689,7 @@ export default function PmPanel({ p }: { p: Project }) {
 					statuses={statuses}
 					milestones={milestones ?? []}
 					repoOptions={repoOptions}
-					defaultRepoPath={p.localPath}
+					defaultFilter={filter}
 					onClose={() => setItemDialog(null)}
 					onCreate={createItem}
 					onUpdate={updateItem}

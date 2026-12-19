@@ -156,10 +156,85 @@ fn push_guard_rejects_stale_branches_and_foreign_checkouts() {
 }
 
 #[test]
+fn patch_and_history_are_read_only_and_handle_paths_and_staging() {
+    use crate::diff::{preview, DiffTarget};
+    let repo = Repo::new();
+    let root = &repo.main;
+    let name = "登录 [1].txt";
+    let file = root.join(name);
+    let patch = || preview(root, DiffTarget::File { path: name.into() }).unwrap();
+    fs::write(&file, "initial\n").unwrap();
+    assert_eq!(patch()[0].kind, "untracked");
+    git::run_in(root, &["add", "."]).unwrap();
+    assert_eq!(patch()[0].kind, "staged");
+    repo.commit("登录");
+    assert!(patch().is_empty());
+    fs::write(&file, "staged\n").unwrap();
+    git::run_in(root, &["add", "."]).unwrap();
+    fs::write(&file, "working\n").unwrap();
+    let parts = patch();
+    assert_eq!(parts.len(), 2);
+    assert!(parts[0].text.contains("+staged"));
+    assert_eq!(parts[1].kind, "unstaged");
+    assert!(parts[1].text.contains("+working"));
+    repo.commit("second");
+    let list = git::commits(root, 0, 3, None).unwrap();
+    assert_eq!((list[0].added, list[0].removed), (1, 1));
+    assert_eq!(list[1].author, "GitGrove");
+    assert_eq!((list[1].added, list[1].removed), (1, 0));
+    let committed = preview(
+        root,
+        DiffTarget::Commit {
+            sha: list[0].sha.clone(),
+        },
+    )
+    .unwrap();
+    assert!(committed[0].text.contains("+staged"));
+    assert!(!committed[0].text.contains("+working"));
+    fs::remove_file(&file).unwrap();
+    assert!(patch()[0].text.contains("deleted file"));
+    assert!(preview(
+        root,
+        DiffTarget::File {
+            path: "../other".into()
+        }
+    )
+    .is_err());
+    assert!(preview(
+        root,
+        DiffTarget::Commit {
+            sha: "--all".into()
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn patch_bounds_large_text_and_handles_binary() {
+    use crate::diff::{preview, DiffTarget};
+    let repo = Repo::new();
+    let root = &repo.main;
+    fs::write(root.join("file.bin"), [0, 1, 2, 3]).unwrap();
+    fs::write(root.join("big.txt"), "a\n".repeat(200_000)).unwrap();
+    let patch = |name: &str| {
+        preview(
+            root,
+            DiffTarget::File {
+                path: name.to_string(),
+            },
+        )
+        .unwrap()
+    };
+    let binary = patch("file.bin");
+    assert!(!binary[0].text.contains('\0'));
+    assert!(patch("big.txt")[0].truncated);
+}
+
+#[test]
 fn current_checkout_history_and_nested_search_work_without_a_remote() {
     let repo = Repo::new();
     let path = &repo.main;
-    assert!(git::commits(path, 0, 4).unwrap().is_empty());
+    assert!(git::commits(path, 0, 4, None).unwrap().is_empty());
     let nested = path.join("src").join("auth");
     fs::create_dir_all(&nested).unwrap();
     fs::write(nested.join("login.ts"), "demo").unwrap();
@@ -179,9 +254,27 @@ fn current_checkout_history_and_nested_search_work_without_a_remote() {
     let other = repo.root.join("feature");
     git::worktree_add(path, &other, "feature", true, None).unwrap();
     repo.commit("second");
-    assert_eq!(git::commits(path, 0, 1).unwrap()[0].subject, "second");
-    assert_eq!(git::commits(path, 1, 1).unwrap()[0].subject, "初始提交");
-    assert_eq!(git::commits(&other, 0, 3).unwrap()[0].subject, "初始提交");
+    let head = git::commits(path, 0, 1, None).unwrap();
+    assert_eq!(head[0].subject, "second");
+    assert_eq!(
+        git::commits(path, 1, 1, None).unwrap()[0].subject,
+        "初始提交"
+    );
+    assert_eq!(
+        git::commits(&other, 0, 3, None).unwrap()[0].subject,
+        "初始提交"
+    );
+    let days = std::array::from_fn(|i| head[0].timestamp + (i as i64 - 13) * 86400);
+    let counts = git::activity(path, days).unwrap();
+    assert_eq!(counts.iter().sum::<u32>(), 2);
+    assert_eq!(git::activity(&other, days).unwrap().iter().sum::<u32>(), 1);
+    assert_eq!(
+        git::commits(path, 0, 3, Some([days[13], days[14]]))
+            .unwrap()
+            .len(),
+        counts[13] as usize
+    );
+    assert!(git::activity(path, [1; 15]).is_err());
     assert_eq!(
         git::search_files(&other, r"src\auth").unwrap(),
         ["src/auth/login.ts"]

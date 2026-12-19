@@ -11,7 +11,6 @@ export const TABS = [
 	"Worktrees & Branches",
 	"Issues",
 	"Pull Requests",
-	"Projects",
 	"Actions",
 ] as const;
 export const TAB_LABELS: Record<string, string> = {
@@ -19,7 +18,6 @@ export const TAB_LABELS: Record<string, string> = {
 	"Worktrees & Branches": "工作树与分支",
 	Issues: "Issues",
 	"Pull Requests": "Pull Requests",
-	Projects: "任务看板",
 	Actions: "Actions",
 };
 export type Visit = { sel: Selection; tab: string };

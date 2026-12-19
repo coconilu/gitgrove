@@ -26,6 +26,18 @@ export interface CommitInfo {
 	sha: string;
 	subject: string;
 	timestamp: number;
+	author: string;
+	added: number;
+	removed: number;
+}
+
+export type DiffTarget =
+	| { kind: "file"; path: string }
+	| { kind: "commit"; sha: string };
+export interface DiffSection {
+	kind: "commit" | "staged" | "unstaged" | "untracked";
+	text: string;
+	truncated: boolean;
 }
 
 export interface ProjectOverview {
