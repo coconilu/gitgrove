@@ -6,6 +6,19 @@ import type {
 	Tracking,
 } from "./types";
 
+/** 最近 14 个本地自然日的起点，最后一项为明天零点（不含）。 */
+export function activityDays(now: Date) {
+	return Array.from(
+		{ length: 15 },
+		(_, i) =>
+			new Date(
+				now.getFullYear(),
+				now.getMonth(),
+				now.getDate() - 13 + i,
+			).getTime() / 1000,
+	);
+}
+
 // 工作树路径可复用，按目录命中缓存后仍须核对分支。
 export function branchRun(ci: Record<string, BranchRun>, c: CheckoutInfo) {
 	const entry = ci[c.id];

@@ -13,6 +13,7 @@ import IconButton from "./components/IconButton";
 import LoginScreen from "./components/LoginScreen";
 import MyGitHub from "./components/MyGitHub";
 import ProjectDetail, { ProjectTabs } from "./components/ProjectDetail";
+import TaskBoardDrawer from "./components/pm/TaskBoardDrawer";
 import ResizeHandle from "./components/ResizeHandle";
 import { ResourceState } from "./components/ResourceState";
 import SettingsDialog from "./components/SettingsDialog";
@@ -85,10 +86,10 @@ export default function App() {
 		if (checkout) void refreshStatusMap(checkout);
 	}, [checkout, refreshStatusMap]);
 	useEffect(() => {
-		if (repo) void refreshCi(repo);
-	}, [repo, refreshCi]);
+		if (repo && auth?.loggedIn) void refreshCi(repo);
+	}, [repo, auth, refreshCi]);
 
-	if (!authLoaded)
+	if (!authLoaded && !projects.length)
 		return (
 			<div className="app">
 				<div className="login-wrap" style={{ color: "var(--muted)" }}>
@@ -106,13 +107,15 @@ export default function App() {
 						useStore.getState().setView("projects");
 					}}
 				/>
-				<IconButton
-					label="打开设置"
-					icon={Settings}
-					type="button"
-					className="login-settings"
-					onClick={() => setSettingsOpen(true)}
-				/>
+				<div className="login-settings">
+					<IconButton
+						label="打开设置"
+						icon={Settings}
+						onClick={() => setSettingsOpen(true)}
+					/>
+					<TaskBoardDrawer />
+				</div>
+				<Dialog />
 				{settingsOpen && (
 					<SettingsDialog onClose={() => setSettingsOpen(false)} />
 				)}
@@ -156,7 +159,7 @@ export default function App() {
 					onClick={() => setLayout({ sidebarOpen: false })}
 				/>
 			)}
-			<main className="main">
+			<div className="workbench">
 				<header className="workspace-header">
 					{!layout.sidebarOpen && (
 						<IconButton
@@ -202,53 +205,58 @@ export default function App() {
 							onClick={() => setSettingsOpen(true)}
 						/>
 					)}
+					<TaskBoardDrawer />
 				</header>
-				{view === "github" ? (
-					<MyGitHub />
-				) : project ? (
-					<>
-						<ProjectTabs />
-						{sel?.kind === "file" ? (
-							<FilePreview fkey={sel.key} co={sel.co} />
+				<div className="workspace-body">
+					<main className="main">
+						{view === "github" ? (
+							<MyGitHub />
+						) : project ? (
+							<>
+								<ProjectTabs />
+								{sel?.kind === "file" ? (
+									<FilePreview fkey={sel.key} co={sel.co} />
+								) : (
+									<ProjectDetail key={project.id} p={project} />
+								)}
+							</>
 						) : (
-							<ProjectDetail key={project.id} p={project} />
+							<div className="content">
+								<ResourceState
+									loading={projectsLoading}
+									error={projectsError}
+									onRetry={() => refreshProjects()}
+									title="还没有项目"
+									detail="添加已有 Git 仓库，或从 GitHub 克隆一个仓库。"
+									action={
+										<button className="btn primary" onClick={addLocalFolder}>
+											添加本地项目
+										</button>
+									}
+								/>
+							</div>
 						)}
-					</>
-				) : (
-					<div className="content">
-						<ResourceState
-							loading={projectsLoading}
-							error={projectsError}
-							onRetry={() => refreshProjects()}
-							title="还没有项目"
-							detail="添加已有 Git 仓库，或从 GitHub 克隆一个仓库。"
-							action={
-								<button className="btn primary" onClick={addLocalFolder}>
-									添加本地项目
-								</button>
-							}
-						/>
-					</div>
-				)}
-			</main>
-			{view === "projects" && hit && filesOpen && (
-				<>
-					<ResizeHandle
-						label="文件面板宽度"
-						min={240}
-						max={420}
-						value={layout.filesWidth}
-						reverse
-						onChange={(filesWidth) => setLayout({ filesWidth })}
-					/>
-					<button
-						className="files-scrim"
-						aria-label="关闭浮动文件面板"
-						onClick={hideFiles}
-					/>
-					<FileTreePanel key={hit.c.id} />
-				</>
-			)}
+					</main>
+					{view === "projects" && hit && filesOpen && (
+						<>
+							<ResizeHandle
+								label="文件面板宽度"
+								min={240}
+								max={420}
+								value={layout.filesWidth}
+								reverse
+								onChange={(filesWidth) => setLayout({ filesWidth })}
+							/>
+							<button
+								className="files-scrim"
+								aria-label="关闭浮动文件面板"
+								onClick={hideFiles}
+							/>
+							<FileTreePanel key={hit.c.id} />
+						</>
+					)}
+				</div>
+			</div>
 			<Toast />
 			<Dialog />
 			{settingsOpen && (

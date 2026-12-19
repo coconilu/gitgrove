@@ -5,6 +5,8 @@ import type {
 	CheckoutInfo,
 	CloneTargetInfo,
 	CommitInfo,
+	DiffSection,
+	DiffTarget,
 	DirEntry,
 	FilePreview,
 	IssueInfo,
@@ -170,8 +172,19 @@ export const allowAssetScope = (path: string) =>
 	invoke<void>("allow_asset_scope", { path });
 export const checkoutStatus = (path: string) =>
 	invoke<StatusMap>("checkout_status", { path });
-export const checkoutCommits = (path: string, offset: number, limit: number) =>
-	invoke<CommitInfo[]>("checkout_commits", { path, offset, limit });
+export const checkoutCommits = (
+	path: string,
+	offset: number,
+	limit: number,
+	range: [number, number] | null = null,
+) => invoke<CommitInfo[]>("checkout_commits", { path, offset, limit, range });
+export const checkoutActivity = (path: string, days: number[]) =>
+	invoke<number[]>("checkout_activity", { path, days });
+export const checkoutPatch = (
+	projectId: string,
+	path: string,
+	target: DiffTarget,
+) => invoke<DiffSection[]>("checkout_patch", { projectId, path, target });
 export const searchCheckoutFiles = (path: string, query: string) =>
 	invoke<string[]>("search_checkout_files", { path, query });
 export const openInEditor = (path: string) =>

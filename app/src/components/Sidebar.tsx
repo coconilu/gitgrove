@@ -130,13 +130,13 @@ export default function Sidebar({ onSettings }: { onSettings: () => void }) {
 					<span className="checkout-name">
 						{showProject && <span className="muted">{p.name} / </span>}
 						{c.branch}
-						{c.isPrimary && <span className="checkout-meta">主工作区</span>}
 					</span>
 					{c.isLocked ? (
 						<LockKeyhole size={15} aria-label="已锁定" />
 					) : (
 						status && status !== "none" && <RunIcon status={status} />
 					)}
+					{c.isPrimary && <span className="checkout-meta">主工作区</span>}
 				</button>
 				{c.linkedWorkItem && <LinkBadge p={p} c={c} link={c.linkedWorkItem} />}
 			</div>

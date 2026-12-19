@@ -4,6 +4,7 @@ import type {
 	PmMilestoneWithStats,
 	PmStatusDef,
 	PmSyncResult,
+	Project,
 } from "../../types";
 
 /** 与后端 model.rs DEFAULT_STATUSES 对齐；pm_list_statuses 不可用时的回退 */
@@ -40,6 +41,26 @@ export const EMPTY_FILTER: BoardFilter = {
 	search: "",
 };
 
+// 新登记但尚无卡片的项目、已从列表移除但仍有本地任务的目录都能被筛选。
+export function boardProjectPaths(projects: Project[], items: PmItem[]) {
+	const paths = new Set(projects.map((p) => p.localPath).filter(Boolean));
+	for (const item of items) if (item.repoPath) paths.add(item.repoPath);
+	return [...paths].sort();
+}
+
+export function syncTargets(projects: Project[], repoPath: string | null) {
+	const seen = new Set<string>();
+	return projects.filter((p) => {
+		const gh = p.providerIdentity;
+		if ((repoPath && p.localPath !== repoPath) || gh?.provider !== "github")
+			return false;
+		const key = (gh.owner + "/" + gh.repo).toLowerCase();
+		if (seen.has(key)) return false;
+		seen.add(key);
+		return true;
+	});
+}
+
 export function filterItems(items: PmItem[], f: BoardFilter): PmItem[] {
 	const q = f.search.trim().toLowerCase();
 	return items.filter(
@@ -50,7 +71,9 @@ export function filterItems(items: PmItem[], f: BoardFilter): PmItem[] {
 			(!f.priority || i.priority === f.priority) &&
 			(!q ||
 				i.title.toLowerCase().includes(q) ||
-				i.body.toLowerCase().includes(q)),
+				i.body.toLowerCase().includes(q) ||
+				i.githubRef?.toLowerCase().includes(q) ||
+				(i.repoPath && repoName(i.repoPath).toLowerCase().includes(q))),
 	);
 }
 
@@ -448,4 +471,32 @@ export async function pmSyncWithTimeout(
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+// 每个仓库会同时读取 Issues 和 PR。限制并发并保留其他仓库的成功结果。
+export async function syncBoardProjects(projects: Project[], deps: PmSyncDeps) {
+	const total = { created: 0, updated: 0, moved: 0 };
+	const errors: string[] = [];
+	for (let i = 0; i < projects.length; i += 2) {
+		const batch = projects.slice(i, i + 2);
+		const outcomes = await Promise.all(
+			batch.map((p) => pmSyncWithTimeout(p.id, deps)),
+		);
+		for (const [index, outcome] of outcomes.entries()) {
+			if (outcome.kind === "synced") {
+				total.created += outcome.result.created;
+				total.updated += outcome.result.updated;
+				total.moved += outcome.result.moved;
+			} else {
+				const gh = batch[index].providerIdentity;
+				errors.push(
+					`${gh?.owner}/${gh?.repo} · ${syncBannerFromOutcome(outcome)?.message}`,
+				);
+			}
+		}
+	}
+	return {
+		errors,
+		changes: syncBannerFromOutcome({ kind: "synced", result: total }),
+	};
 }

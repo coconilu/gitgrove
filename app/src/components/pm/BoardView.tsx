@@ -17,7 +17,7 @@ import {
 	verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Lock } from "lucide-react";
+import { CalendarDays, Flag, FolderGit2, Lock, Plus } from "lucide-react";
 import { useState } from "react";
 import { useStore } from "../../store";
 import type { PmItem, PmMilestoneWithStats, PmStatusDef } from "../../types";
@@ -30,6 +30,8 @@ import {
 	dueInfo,
 	groupByStatus,
 	issueUrl,
+	type PRIORITIES,
+	PRIORITY_LABELS,
 	parseGithubRef,
 	repoName,
 	todayString,
@@ -106,7 +108,7 @@ export default function BoardView({
 			onDragEnd={onDragEnd}
 			onDragCancel={() => setActiveId(null)}
 		>
-			<div className="pm-board">
+			<div className="pm-board" data-dragging={activeId !== null || undefined}>
 				{statuses.map((status, idx) => (
 					<Column
 						key={status.id}
@@ -171,7 +173,9 @@ function Column({
 		>
 			<header className="pm-col-head">
 				<span className="pm-dot" style={{ background: dot }} />
-				{status.name}
+				<span className="pm-col-title" title={status.name}>
+					{status.name}
+				</span>
 				<span className="pm-count">{items.length}</span>
 			</header>
 			<SortableContext
@@ -195,8 +199,12 @@ function Column({
 							显示更早的 {hiddenCount} 张
 						</button>
 					)}
-					<button className="pm-add-card" onClick={() => onAdd(status.id)}>
-						+ 添加
+					<button
+						className="pm-add-card"
+						aria-label={"添加任务到 " + status.name}
+						onClick={() => onAdd(status.id)}
+					>
+						<Plus size={14} aria-hidden /> 添加
 					</button>
 				</div>
 			</SortableContext>
@@ -293,10 +301,10 @@ function CardFace({
 					</button>
 				)}
 				{item.priority !== "none" && (
-					<span
-						className={"pm-prio p-" + item.priority}
-						title={"优先级：" + item.priority}
-					/>
+					<span className={"pm-prio p-" + item.priority} title="优先级">
+						{PRIORITY_LABELS[item.priority as (typeof PRIORITIES)[number]] ??
+							item.priority}
+					</span>
 				)}
 				{item.manualLock && (
 					<span
@@ -306,13 +314,22 @@ function CardFace({
 						<Lock size={11} aria-hidden />
 					</span>
 				)}
-				{ms && <span className="pm-tag ms">🏁 {ms.title}</span>}
+				{ms && (
+					<span className="pm-tag ms">
+						<Flag size={12} aria-hidden />
+						{ms.title}
+					</span>
+				)}
 				{item.repoPath && (
-					<span className="pm-tag repo">{repoName(item.repoPath)}</span>
+					<span className="pm-tag repo" title={item.repoPath}>
+						<FolderGit2 size={12} aria-hidden />
+						{repoName(item.repoPath)}
+					</span>
 				)}
 				{due && (
 					<span className={"pm-tag due" + (due.overdue ? " over" : "")}>
-						📅 {due.dueToday ? "今天" : due.short}
+						<CalendarDays size={12} aria-hidden />
+						{due.dueToday ? "今天" : due.short}
 					</span>
 				)}
 				{item.labels.map((l) => (

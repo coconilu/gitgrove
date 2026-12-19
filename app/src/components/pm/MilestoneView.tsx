@@ -1,3 +1,4 @@
+import { CalendarDays, Ellipsis, Flag, Zap } from "lucide-react";
 import type { PmItem, PmMilestoneWithStats, PmStatusDef } from "../../types";
 import { ResourceState } from "../ResourceState";
 import {
@@ -46,7 +47,10 @@ export default function MilestoneView({
 		<div className="pm-ms-list">
 			{(focus.doing.length > 0 || focus.dueToday.length > 0) && (
 				<div className="pm-focus-strip">
-					<span className="pm-focus-label">⚡ 今日聚焦</span>
+					<span className="pm-focus-label">
+						<Zap size={14} aria-hidden />
+						今日聚焦
+					</span>
 					<span>
 						{focus.doing.length} 个进行中
 						{focus.dueToday.length > 0 &&
@@ -95,11 +99,15 @@ export default function MilestoneView({
 						key={m.id}
 					>
 						<div className="pm-ms-top">
-							<span className="pm-ms-name">🏁 {m.title}</span>
+							<span className="pm-ms-name">
+								<Flag size={15} aria-hidden />
+								{m.title}
+							</span>
 							{m.status === "closed" && <span className="pm-tag">已关闭</span>}
 							{due && (
 								<span className={"pm-ms-due" + (overdue ? " over" : "")}>
-									📅 {due.short} · {due.text}
+									<CalendarDays size={14} aria-hidden />
+									{due.short} · {due.text}
 								</span>
 							)}
 							<span className="pm-ms-pct">
@@ -111,7 +119,7 @@ export default function MilestoneView({
 									className="pm-ms-menu"
 									aria-label={"里程碑操作：" + m.title}
 								>
-									⋯
+									<Ellipsis size={15} aria-hidden />
 								</DropdownMenuTrigger>
 								<DropdownMenuContent>
 									<DropdownMenuItem onSelect={() => onEdit(m)}>

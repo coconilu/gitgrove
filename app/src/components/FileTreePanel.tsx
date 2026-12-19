@@ -258,7 +258,9 @@ export default function FileTreePanel() {
 								const items = Array.from(
 									e.currentTarget
 										.closest('[role="tree"]')!
-										.querySelectorAll<HTMLButtonElement>('[role="treeitem"]'),
+										.querySelectorAll<HTMLButtonElement>(
+											'[role="treeitem"]:not(:disabled)',
+										),
 								);
 								const index = items.indexOf(e.currentTarget);
 								items[
@@ -288,16 +290,16 @@ export default function FileTreePanel() {
 							alt=""
 							draggable={false}
 						/>
-						<span className="fname">
-							{name}
-							{flat && name !== rel && (
-								<small>{rel.slice(0, -name.length - 1)}</small>
-							)}
-						</span>
+						<span className="fname">{name}</span>
 						{code && (
 							<span className={"gs " + code} title={"Git 状态 " + code}>
 								{code}
 							</span>
+						)}
+						{flat && name !== rel && (
+							<small className="file-parent">
+								{rel.slice(0, -name.length - 1)}
+							</small>
 						)}
 					</button>
 					{f.isDir && open && (
