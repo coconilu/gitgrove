@@ -17,6 +17,7 @@ import {
 	issueUrl,
 	milestoneProgress,
 	parseGithubRef,
+	performEdit,
 	performMove,
 	pmSyncWithTimeout,
 	repoName,
@@ -454,6 +455,74 @@ function moveDeps(over = {}) {
 	};
 	return { calls, deps };
 }
+
+test("编辑与拖拽共用关闭和重开规则，编辑只提交一次完整的本地更新", async () => {
+	for (const [from, to, closed] of [
+		["doing", "done", true],
+		["done", "todo", false],
+	]) {
+		const prev = gh({ id: "i1", status: from });
+		const { calls, deps } = moveDeps({
+			updateItem: async (it) => {
+				calls.push(["save", it.title, it.status, it.manualLock]);
+				return it;
+			},
+		});
+		const result = await performEdit(
+			deps,
+			prev,
+			{ ...prev, title: "一起修改", status: to },
+			DONE_ID,
+		);
+		assert.ok(result.ok);
+		assert.deepEqual(calls, [
+			["state", "i1", closed],
+			["save", "一起修改", to, true],
+		]);
+	}
+});
+
+test("编辑回写失败不改本地，远端已成功但本地失败时提示重新同步", async () => {
+	const prev = gh({ status: "doing" });
+	const edited = { ...prev, status: "done" };
+	const fail = async () => {
+		throw new Error("offline");
+	};
+	const { deps, calls } = moveDeps({ setIssueState: fail });
+	const rejected = await performEdit(deps, prev, edited, DONE_ID);
+	assert.equal(rejected.stage, "writeback");
+	assert.deepEqual(calls, []);
+	const partial = await performEdit(
+		moveDeps({ updateItem: fail }).deps,
+		prev,
+		edited,
+		DONE_ID,
+	);
+	assert.equal(partial.stage, "move");
+	assert.match(partial.error, /GitHub 已关闭.*重新同步/);
+});
+
+test("编辑本地任务、解除锁定、仅编辑内容均不回写 GitHub", async () => {
+	const { deps, calls } = moveDeps({ updateItem: async (it) => it });
+	const prev = gh({ status: "done", manualLock: true });
+	const unlocked = await performEdit(
+		deps,
+		prev,
+		{ ...prev, manualLock: false },
+		DONE_ID,
+	);
+	assert.equal(unlocked.item.manualLock, false);
+	const local = item({ status: "todo" });
+	const saved = await performEdit(
+		deps,
+		local,
+		{ ...local, status: "done" },
+		DONE_ID,
+	);
+	assert.ok(!saved.item.manualLock);
+	await performEdit(deps, prev, { ...prev, title: "新标题" }, DONE_ID);
+	assert.deepEqual(calls, []);
+});
 
 test("performMove：拖入 done 先 close 再落库，跨列的 GitHub 卡片置 manualLock", async () => {
 	const { calls, deps } = moveDeps();

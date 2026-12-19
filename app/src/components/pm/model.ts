@@ -292,7 +292,7 @@ export interface WritebackPlan {
 }
 
 /**
- * 这次拖拽是否需要回写 GitHub：只有「有合法 githubRef 且跨列进/出最后一列」才回写。
+ * 只有「有合法 githubRef 且跨列进/出最后一列」才回写，拖拽与编辑共用。
  * 列内排序、非 done 列之间的移动、本地卡片（无 githubRef）、老数据里的非法 ref
  * 一律返回 null。manualLock 不参与判断——锁定只约束同步引擎的自动迁移，
  * 手动拖拽始终生效。
@@ -323,23 +323,13 @@ export type PmMoveOutcome =
 	| { ok: true; item: PmItem }
 	| { ok: false; stage: "writeback" | "move"; error: string };
 
-/**
- * 拖拽落库编排：先回写 GitHub（拖入 done → close、拖出 → reopen），成功后再
- * pm_move_item —— closedAt 的打点/清空因此与本地拖动、同步迁移共用一条路径。
- * 回写失败不做任何本地移动（调用方回滚乐观列 + toast GitHub 原始错误）；
- * 拖动 GitHub 卡片跨列照旧置 manualLock。
- *
- * closedAt 的精度（已知差异，不做补偿）：打点值是本地移动那一刻的 now，不是
- * PATCH 响应里的 GitHub 权威 closed_at——两者相差一个往返（秒级）。`pm_sync_github`
- * 的 backfill 只在 `closed_at IS NULL` 时生效（sync.rs），本地已打点故永不覆盖。
- * 该值只喂 done 列折叠排序（doneRecencyKey），秒级差异不影响分批与倒序。
- */
-export async function performMove(
-	deps: PmMoveDeps,
+// 先改远端再落库。编辑用一次 PUT 保存所有字段，拖拽还需要指定列内落点。
+async function transition(
+	deps: Pick<PmMoveDeps, "setIssueState">,
 	prev: PmItem,
 	toStatus: string,
-	beforeItemId: string | null,
 	doneId: string,
+	save: (wroteBack: boolean, lock: boolean) => Promise<PmItem>,
 ): Promise<PmMoveOutcome> {
 	const plan = writebackPlan(prev, toStatus, doneId);
 	if (plan) {
@@ -349,32 +339,48 @@ export async function performMove(
 			return { ok: false, stage: "writeback", error: String(e) };
 		}
 	}
-	let item: PmItem;
 	try {
-		item = await deps.moveItem(prev.id, toStatus, beforeItemId);
+		const lock = Boolean(prev.githubRef && prev.status !== toStatus);
+		return { ok: true, item: await save(Boolean(plan), lock) };
 	} catch (e) {
-		// 回写已成功时只可能「远端已改、本地没动」：PATCH 的往返窗口里落点前一张
-		// 卡可能被并发迁走（后台 sync 自动迁移 / 用户又拖了一次）→ 报 beforeItem
-		// 不在目标列。此时用列尾重试一次保住用户意图；PATCH 幂等且此处不重发回写。
-		// 不需要回写的本地拖拽不重试，保持既有失败语义（todo/doing 行为不变）。
-		if (!plan || beforeItemId === null)
-			return { ok: false, stage: "move", error: String(e) };
+		const remote = plan
+			? `GitHub 已${plan.closed ? "关闭" : "重开"} ${prev.githubRef}，请重试保存或重新同步。`
+			: "";
+		return { ok: false, stage: "move", error: remote + String(e) };
+	}
+}
+
+export function performEdit(
+	deps: Pick<PmMoveDeps, "setIssueState" | "updateItem">,
+	prev: PmItem,
+	edited: PmItem,
+	doneId: string,
+) {
+	return transition(deps, prev, edited.status, doneId, (_, lock) =>
+		deps.updateItem(lock ? { ...edited, manualLock: true } : edited),
+	);
+}
+
+export function performMove(
+	deps: PmMoveDeps,
+	prev: PmItem,
+	toStatus: string,
+	beforeItemId: string | null,
+	doneId: string,
+) {
+	return transition(deps, prev, toStatus, doneId, async (wroteBack, lock) => {
+		let item: PmItem;
 		try {
+			item = await deps.moveItem(prev.id, toStatus, beforeItemId);
+		} catch (e) {
+			// PATCH 往返期间落点卡片可能已移走。只重试本地列尾，不重发回写。
+			if (!wroteBack || beforeItemId === null) throw e;
 			item = await deps.moveItem(prev.id, toStatus, null);
-		} catch (e2) {
-			return { ok: false, stage: "move", error: String(e2) };
 		}
-	}
-	try {
-		// 拖动 GitHub 卡片换列 → 置 manualLock（人工接管列位置，同步不再自动迁移）；
-		// PUT 全字段语义：回传 move 返回的完整 item，order/createdAt/githubRef 服务端保留
-		if (prev.githubRef && !prev.manualLock && prev.status !== toStatus)
-			item = await deps.updateItem({ ...item, manualLock: true });
-	} catch (e) {
-		// 移动已落库、只是置锁失败：文案归到 move 阶段，卡片位置由 reloadLocal 收口
-		return { ok: false, stage: "move", error: String(e) };
-	}
-	return { ok: true, item };
+		return lock && !item.manualLock
+			? deps.updateItem({ ...item, manualLock: true })
+			: item;
+	});
 }
 
 // ---- 数据加载编排（#61）：本地数据先渲染，GitHub 同步后台化 ----

@@ -35,6 +35,7 @@ import {
 	type PmSyncBanner,
 	PRIORITIES,
 	PRIORITY_LABELS,
+	performEdit,
 	performMove,
 	pmSyncWithTimeout,
 	repoName,
@@ -234,7 +235,25 @@ export default function PmPanel({ p }: { p: Project }) {
 		}, [ITEMS_KEY, MILESTONES_KEY]);
 	const updateItem = (item: PmItem) =>
 		runMutate(async () => {
-			const updated = await api.pmUpdateItem(item);
+			const prev = items?.find((i) => i.id === item.id);
+			if (!prev || prev.status !== itemDialog?.item?.status)
+				throw new Error("任务状态已变化，请重新打开任务后编辑。");
+			const outcome = await performEdit(
+				{
+					setIssueState: api.pmSetGithubIssueState,
+					updateItem: api.pmUpdateItem,
+				},
+				prev,
+				item,
+				doneStatusId(statuses),
+			);
+			if (!outcome.ok)
+				throw new Error(
+					(outcome.stage === "writeback"
+						? "回写 GitHub 失败："
+						: "保存失败：") + outcome.error,
+				);
+			const updated = outcome.item;
 			setItems((list) =>
 				(list ?? []).map((i) => (i.id === updated.id ? updated : i)),
 			);

@@ -33,6 +33,7 @@ import {
 	parseGithubRef,
 	repoName,
 	todayString,
+	writebackPlan,
 } from "./model";
 
 interface BoardProps {
@@ -66,6 +67,7 @@ export default function BoardView({
 	onAdd,
 }: BoardProps) {
 	const [activeId, setActiveId] = useState<string | null>(null);
+	const [overId, setOverId] = useState<string | null>(null);
 	const sensors = useSensors(
 		// 4px 位移才触发拖拽，保留点击打开编辑对话框
 		useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -77,7 +79,12 @@ export default function BoardView({
 	const active = activeId ? items.find((i) => i.id === activeId) : null;
 	const doneId = doneStatusId(statuses);
 
-	const onDragStart = (e: DragStartEvent) => setActiveId(String(e.active.id));
+	const move = active && computeMove(items, statuses, active.id, overId);
+	const plan = active && move && writebackPlan(active, move.toStatus, doneId);
+	const onDragStart = (e: DragStartEvent) => {
+		setOverId(null);
+		setActiveId(String(e.active.id));
+	};
 	const onDragEnd = (e: DragEndEvent) => {
 		setActiveId(null);
 		const plan = computeMove(
@@ -95,6 +102,7 @@ export default function BoardView({
 			sensors={sensors}
 			collisionDetection={closestCorners}
 			onDragStart={onDragStart}
+			onDragOver={(e) => setOverId(e.over ? String(e.over.id) : null)}
 			onDragEnd={onDragEnd}
 			onDragCancel={() => setActiveId(null)}
 		>
@@ -115,7 +123,15 @@ export default function BoardView({
 			</div>
 			<DragOverlay>
 				{active ? (
-					<CardFace item={active} milestones={milestones} dragging />
+					<>
+						<CardFace item={active} milestones={milestones} dragging />
+						{plan && (
+							<div className="pm-writeback-hint" role="status">
+								{plan.closed ? "将关闭" : "将重开"} GitHub Issue{" "}
+								{active.githubRef}
+							</div>
+						)}
+					</>
 				) : null}
 			</DragOverlay>
 		</DndContext>
@@ -285,7 +301,7 @@ function CardFace({
 				{item.manualLock && (
 					<span
 						className="pm-lock"
-						title="已锁定：手动拖动过，自动迁移暂停（编辑任务可解除）"
+						title="已锁定：手动更改过状态，自动迁移暂停（编辑任务可解除）"
 					>
 						<Lock size={11} aria-hidden />
 					</span>
