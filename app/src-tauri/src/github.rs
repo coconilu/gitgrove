@@ -550,6 +550,65 @@ pub struct RepoInfo {
     pub url: String,
 }
 
+// 概览不能从 Issues / PR 列表的第一页推断总数和关联项状态。
+#[tauri::command]
+pub async fn project_overview(
+    state: State<'_, AppState>, owner: String, repo: String, branch: String, number: Option<u64>,
+) -> Result<Value, String> {
+    require_repo(&owner, &repo)?;
+    let token = ensure_token(&state)?;
+    let query = r#"query Overview($owner: String!, $repo: String!, $branch: String!, $number: Int!, $linked: Boolean!) {
+  repository(owner: $owner, name: $repo) {
+    issues(states: [OPEN]) { totalCount }
+    pullRequests(states: [OPEN]) { totalCount }
+    branchPrs: pullRequests(states: [OPEN], headRefName: $branch, first: 10) {
+      nodes { number isCrossRepository }
+    }
+    linked: issueOrPullRequest(number: $number) @include(if: $linked) {
+      ... on Issue { title closed }
+      ... on PullRequest { title closed merged }
+    }
+  }
+}"#;
+    let body = json!({"query": query, "variables": {
+        "owner": owner, "repo": repo, "branch": branch,
+        "number": number.unwrap_or(0), "linked": number.is_some()
+    }});
+    let data = gh_post(&state.http, &token, "/graphql", body).await?;
+    parse_overview(&data)
+}
+
+fn parse_overview(data: &Value) -> Result<Value, String> {
+    let repo = &data["data"]["repository"];
+    if repo.is_null() || data.get("errors").is_some() {
+        return Err(format!("无法获取仓库概况：{}", brief(data["errors"][0]["message"].as_str().unwrap_or("请检查仓库权限"))));
+    }
+    let pr = repo["branchPrs"]["nodes"].as_array().and_then(|nodes| nodes.iter()
+        .find(|pr| pr["isCrossRepository"] == false)
+        .and_then(|pr| pr["number"].as_u64()));
+    Ok(json!({
+        "issues": repo["issues"]["totalCount"].as_u64().ok_or("无法读取 Issue 数量")?,
+        "prs": repo["pullRequests"]["totalCount"].as_u64().ok_or("无法读取 PR 数量")?,
+        "branchPr": pr,
+        "linked": repo["linked"]
+    }))
+}
+
+#[test]
+fn overview_counts_are_not_page_sizes_and_ignore_same_named_fork_branches() {
+    let data = json!({"data":{"repository":{
+        "issues":{"totalCount":143}, "pullRequests":{"totalCount":123},
+        "branchPrs":{"nodes":[{"isCrossRepository":true,"number":49},{"isCrossRepository":false,"number":50}]},
+        "linked":{"title":"任务","closed":false}
+    }}});
+    let result = parse_overview(&data).unwrap();
+    assert_eq!(result["issues"], 143);
+    assert_eq!(result["prs"], 123);
+    assert_eq!(result["branchPr"], 50);
+    assert_eq!(result["linked"]["closed"], false);
+    assert!(parse_overview(&json!({"data":{"repository":null}})).is_err());
+}
+
 /// GraphQL 一次拉全我的仓库（含私有），按 pushed_at 排序，自动翻页
 #[tauri::command]
 pub async fn list_my_repos(state: State<'_, AppState>) -> Result<Vec<RepoInfo>, String> {
@@ -746,6 +805,7 @@ pub struct PrInfo {
     pub draft: bool,
     pub user: String,
     pub head_ref: String,
+    pub head_repo: Option<String>,
     pub url: String,
     pub created_at: String,
     pub body: Option<String>,
@@ -777,6 +837,7 @@ fn parse_prs(v: &Value) -> Vec<PrInfo> {
             draft: i["draft"].as_bool().unwrap_or(false),
             user: i["user"]["login"].as_str().unwrap_or("").into(),
             head_ref: i["head"]["ref"].as_str().unwrap_or("").into(),
+            head_repo: i["head"]["repo"]["full_name"].as_str().map(str::to_owned),
             url: i["html_url"].as_str().unwrap_or("").into(),
             created_at: i["created_at"].as_str().unwrap_or("").into(),
             body: i["body"].as_str().map(str::to_owned),

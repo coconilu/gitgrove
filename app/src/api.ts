@@ -4,6 +4,7 @@ import type {
 	BranchInfo,
 	CheckoutInfo,
 	CloneTargetInfo,
+	CommitInfo,
 	DirEntry,
 	FilePreview,
 	IssueInfo,
@@ -21,6 +22,7 @@ import type {
 	PmSyncResult,
 	PrInfo,
 	Project,
+	ProjectOverview,
 	RepoInfo,
 	RunInfo,
 	StatusMap,
@@ -91,8 +93,26 @@ export const cloneRepo = (url: string, repo: string) =>
 export const addExistingProject = (path: string) =>
 	invoke<Project>("add_existing_project", { path });
 export const listProjects = () => invoke<Project[]>("list_projects");
-export const removeProject = (projectId: string, deleteFiles: boolean) =>
-	invoke<void>("remove_project", { projectId, deleteFiles });
+export const projectOverview = (
+	owner: string,
+	repo: string,
+	branch: string,
+	number: number | null,
+) =>
+	invoke<ProjectOverview>("project_overview", { owner, repo, branch, number });
+interface RemovalPreview {
+	path: string;
+	ignoredEntries: number;
+	localCommits: number;
+}
+export const projectRemovalPreview = (projectId: string) =>
+	invoke<RemovalPreview>("project_removal_preview", { projectId });
+export const removeProject = (projectId: string, preview?: RemovalPreview) =>
+	invoke<void>("remove_project", {
+		projectId,
+		deleteFiles: !!preview,
+		preview: preview ?? null,
+	});
 
 // ---- worktree / 分支 ----
 export const listBranches = (projectId: string) =>
@@ -150,6 +170,10 @@ export const allowAssetScope = (path: string) =>
 	invoke<void>("allow_asset_scope", { path });
 export const checkoutStatus = (path: string) =>
 	invoke<StatusMap>("checkout_status", { path });
+export const checkoutCommits = (path: string, offset: number, limit: number) =>
+	invoke<CommitInfo[]>("checkout_commits", { path, offset, limit });
+export const searchCheckoutFiles = (path: string, query: string) =>
+	invoke<string[]>("search_checkout_files", { path, query });
 export const openInEditor = (path: string) =>
 	invoke<void>("open_in_editor", { path });
 export const openInTerminal = (path: string) =>
@@ -197,9 +221,19 @@ export const spawnPrWorktree = (projectId: string, number: number) =>
 export const createPr = (
 	projectId: string,
 	checkoutPath: string,
+	expectedBranch: string,
+	expectedBase: string,
 	title: string,
 	body: string,
-) => invoke<string>("create_pr", { projectId, checkoutPath, title, body });
+) =>
+	invoke<string>("create_pr", {
+		projectId,
+		checkoutPath,
+		expectedBranch,
+		expectedBase,
+		title,
+		body,
+	});
 
 // ---- Actions ----
 export const listWorkflows = (owner: string, repo: string) =>

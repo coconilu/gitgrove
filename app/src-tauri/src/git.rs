@@ -330,7 +330,7 @@ pub struct RawWorktree {
 
 /// git worktree list --porcelain
 pub fn worktree_list(repo: &Path) -> Result<Vec<RawWorktree>, String> {
-    let out = run_in(repo, &["worktree", "list", "--porcelain"])?;
+    let out = run_in(repo, &["worktree", "list", "--porcelain", "-z"])?;
     let mut list = Vec::new();
     let mut path: Option<PathBuf> = None;
     let mut branch: Option<String> = None;
@@ -341,7 +341,7 @@ pub fn worktree_list(repo: &Path) -> Result<Vec<RawWorktree>, String> {
         }
         *locked = false;
     };
-    for line in out.lines() {
+    for line in out.split('\0') {
         if let Some(p) = line.strip_prefix("worktree ") {
             push(&mut path, &mut branch, &mut locked);
             path = Some(PathBuf::from(p));
@@ -373,7 +373,7 @@ pub fn worktree_add(repo: &Path, path: &Path, branch: &str, create: bool, base: 
 
 pub fn worktree_lock(path: &Path, lock: bool) -> Result<(), String> {
     let p = path.to_string_lossy().to_string();
-    run(&["worktree", if lock { "lock" } else { "unlock" }, &p], None).map(|_| ())
+    run_in(path, &["worktree", if lock { "lock" } else { "unlock" }, &p]).map(|_| ())
 }
 
 pub fn worktree_prune(repo: &Path) {
@@ -420,20 +420,44 @@ pub fn pull_ff_only(path: &Path) -> Result<(), String> {
     run_in(path, &refs).map(|_| ())
 }
 
-/// ahead/behind 相对 upstream；无 upstream 时返回 (0,0)
-pub fn ahead_behind(path: &Path) -> (u32, u32) {
-    let out = match run_in(path, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]) {
-        Ok(s) => s,
-        Err(_) => return (0, 0),
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Upstream {
+    Tracked,
+    NoUpstream,
+    Gone,
+    Detached,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Tracking {
+    pub upstream: Upstream,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+// Git 的 track 空串有两种含义，必须结合 upstream 名称才能判定同步。
+fn parse_tracking(upstream: &str, track: &str) -> Tracking {
+    let ahead = extract_num(track, "ahead ");
+    let behind = extract_num(track, "behind ");
+    let upstream = match track {
+        "" if upstream.is_empty() => Upstream::NoUpstream,
+        "[gone]" => Upstream::Gone,
+        "" => Upstream::Tracked,
+        _ if !upstream.is_empty() && (ahead.is_some() || behind.is_some()) => Upstream::Tracked,
+        _ => Upstream::Unknown,
     };
-    let mut it = out.split_whitespace();
-    let a = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-    let b = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-    (a, b)
+    Tracking { upstream, ahead: ahead.unwrap_or(0), behind: behind.unwrap_or(0) }
+}
+
+pub fn tracking_for(repo: &Path, branch: &str) -> Tracking {
+    branch_tracks(repo, &[branch.to_owned()]).remove(branch).unwrap_or_default()
 }
 
 /// 一次性读取指定本地分支集合的 ahead/behind，避免对每个 worktree 串行调 rev-list，也不遍历未检出的历史分支
-pub fn branch_tracks(repo: &Path, branches: &[String]) -> std::collections::HashMap<String, (u32, u32)> {
+pub fn branch_tracks(repo: &Path, branches: &[String]) -> std::collections::HashMap<String, Tracking> {
     let mut map = std::collections::HashMap::new();
     let refs: Vec<String> = branches
         .iter()
@@ -445,19 +469,17 @@ pub fn branch_tracks(repo: &Path, branches: &[String]) -> std::collections::Hash
     }
     let mut args = vec![
         "for-each-ref",
-        "--format=%(refname:strip=2)%09%(upstream:track)",
+        "--format=%(refname:strip=2)%09%(upstream)%09%(upstream:track)",
     ];
     args.extend(refs.iter().map(|s| s.as_str()));
     let Ok(out) = run_in_c_locale(repo, &args) else {
         return map;
     };
     for line in out.lines() {
-        let Some((name, track)) = line.split_once('\t') else {
-            continue;
-        };
-        let ahead = extract_num(track, "ahead ").unwrap_or(0);
-        let behind = extract_num(track, "behind ").unwrap_or(0);
-        map.insert(name.to_string(), (ahead, behind));
+        let mut cols = line.split('\t');
+        if let (Some(name), Some(upstream), Some(track)) = (cols.next(), cols.next(), cols.next()) {
+            map.insert(name.to_string(), parse_tracking(upstream, track));
+        }
     }
     map
 }
@@ -489,8 +511,8 @@ fn run_in_c_locale(dir: &Path, args: &[&str]) -> Result<String, String> {
 pub struct BranchInfo {
     pub name: String,
     pub remote: bool,
-    pub ahead: u32,
-    pub behind: u32,
+    #[serde(flatten)]
+    pub tracking: Tracking,
     pub last_commit_ts: i64,
     pub sha: String,
     pub subject: String,
@@ -498,12 +520,12 @@ pub struct BranchInfo {
 
 /// 本地 + 远程分支列表（含 upstream track）
 pub fn branches(repo: &Path) -> Result<Vec<BranchInfo>, String> {
-    let fmt = "%(refname)%09%(upstream:track)%09%(committerdate:unix)%09%(objectname:short)%09%(contents:subject)";
+    let fmt = "%(refname)%09%(upstream)%09%(upstream:track)%09%(committerdate:unix)%09%(objectname:short)%09%(contents:subject)";
     let out = run_in_c_locale(repo, &["for-each-ref", &format!("--format={fmt}"), "refs/heads", "refs/remotes"])?;
     let mut list = Vec::new();
     for line in out.lines() {
-        let cols: Vec<&str> = line.split('\t').collect();
-        if cols.len() < 5 {
+        let cols: Vec<&str> = line.splitn(6, '\t').collect();
+        if cols.len() < 6 {
             continue;
         }
         let refname = cols[0];
@@ -517,23 +539,13 @@ pub fn branches(repo: &Path) -> Result<Vec<BranchInfo>, String> {
         } else {
             continue;
         };
-        let track = cols[1];
-        let mut ahead = 0u32;
-        let mut behind = 0u32;
-        if let Some(n) = extract_num(track, "ahead ") {
-            ahead = n;
-        }
-        if let Some(n) = extract_num(track, "behind ") {
-            behind = n;
-        }
         list.push(BranchInfo {
             name,
             remote,
-            ahead,
-            behind,
-            last_commit_ts: cols[2].parse().unwrap_or(0),
-            sha: cols[3].to_string(),
-            subject: cols[4].chars().take(72).collect(),
+            tracking: parse_tracking(cols[1], cols[2]),
+            last_commit_ts: cols[3].parse().unwrap_or(0),
+            sha: cols[4].to_string(),
+            subject: cols[5].chars().take(72).collect(),
         });
     }
     list.sort_by_key(|b| (b.remote, -b.last_commit_ts));
@@ -673,9 +685,63 @@ pub struct StatusMap {
     pub ignored: Vec<String>,
 }
 
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitInfo {
+    pub sha: String,
+    pub timestamp: i64,
+    pub subject: String,
+}
+
+pub fn commits(path: &Path, offset: u32, limit: u32) -> Result<Vec<CommitInfo>, String> {
+    let output = run_in(path, &[
+        "log", "-z", "--no-show-signature", "--no-decorate", "--format=%H%x00%ct%x00%s",
+        &format!("--skip={offset}"), &format!("--max-count={}", limit.clamp(1, 51)), "--",
+    ]);
+    let log = match output {
+        Ok(log) => log,
+        Err(e) => {
+            // 只有尚未提交的符号分支允许空历史。其他错误要展示给用户。
+            let head = run_in(path, &["symbolic-ref", "-q", "HEAD"]).map_err(|_| e.clone())?;
+            if run_in(path, &["for-each-ref", "--count=1", head.trim()])?.is_empty() {
+                return Ok(vec![]);
+            }
+            return Err(e);
+        }
+    };
+    let mut fields = log.split_terminator('\0');
+    let mut list = Vec::new();
+    while let (Some(sha), Some(time), Some(subject)) = (fields.next(), fields.next(), fields.next()) {
+        list.push(CommitInfo {
+            sha: sha.to_string(),
+            timestamp: time.parse().map_err(|_| "无法读取提交时间")?,
+            subject: subject.chars().take(512).collect(),
+        });
+    }
+    Ok(list)
+}
+
+pub fn search_files(path: &Path, query: &str) -> Result<Vec<String>, String> {
+    let needle = query.trim().replace('\\', "/").to_lowercase();
+    if needle.is_empty() {
+        return Ok(vec![]);
+    }
+    let files = run_in(path, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+    let mut results = Vec::new();
+    for file in files.split_terminator('\0') {
+        if file.to_lowercase().contains(&needle) && results.last().map(String::as_str) != Some(file) {
+            results.push(file.to_owned());
+            if results.len() == 201 {
+                break;
+            }
+        }
+    }
+    Ok(results)
+}
+
 /// git status --porcelain=v1 -z --ignored（含 ignored 目录，用于灰显）
 pub fn status_porcelain(path: &Path) -> Result<StatusMap, String> {
-    let out = run_in(path, &["status", "--porcelain=v1", "-z", "--ignored"])?;
+    let out = run_in(path, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"])?;
     let mut changes = Vec::new();
     let mut ignored = Vec::new();
     let mut parts = out.split('\0');

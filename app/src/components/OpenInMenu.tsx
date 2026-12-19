@@ -55,9 +55,11 @@ async function detectInstalledTools(): Promise<InstalledTools> {
 export function OpenInMenu({
 	path,
 	githubUrl,
+	quickEditor = false,
 }: {
 	path: string;
 	githubUrl?: string;
+	quickEditor?: boolean;
 }) {
 	const target = useOpening((s) => s.target);
 	const [open, setOpen] = useState(false);
@@ -139,14 +141,31 @@ export function OpenInMenu({
 				}
 			}}
 		>
+			{quickEditor && (
+				<button
+					className="btn primary quick-editor"
+					disabled={target !== null}
+					title={path}
+					onClick={() => void launch("editor")}
+				>
+					{target ? `正在打开 ${labels[target]}…` : "在编辑器中打开"}
+				</button>
+			)}
 			<button
-				className="btn primary open-in-trigger"
+				className={
+					"btn primary open-in-trigger" + (quickEditor ? " quick-menu" : "")
+				}
 				ref={trigger}
 				aria-expanded={open}
-				title={path}
+				aria-label={quickEditor ? "选择其他打开方式" : undefined}
+				title={quickEditor ? "选择其他打开方式" : path}
 				onClick={() => setOpen(!open)}
 			>
-				{target ? `正在打开 ${labels[target]}…` : "在…中打开"}
+				{quickEditor
+					? null
+					: target
+						? `正在打开 ${labels[target]}…`
+						: "在…中打开"}
 				<ChevronDown size={16} aria-hidden="true" focusable="false" />
 			</button>
 			{open && (

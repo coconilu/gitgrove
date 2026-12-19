@@ -23,17 +23,18 @@ GitHub Desktop 把 worktree 当配角、不管 Actions；Orca 的 worktree 最�
 
 ![GitGrove 实拍演示：Issues / PRs / Actions / 工作树 / My GitHub 巡览](docs/assets/demo.gif)
 
-![项目总览](docs/assets/proto-home.png)
+![当前工作树概览（示例数据）](docs/assets/worktree-overview.png)
 
 ## 功能特性
 
 - **My GitHub 面板** — 列出你的全部仓库（含私有），按最近活动排序，一键 clone 到约定目录并自动注册为项目
-- **项目 ↔ checkout 两级侧栏** — 主 clone 与所有 worktree 平级展示，附 CI 状态点、关联 issue/PR 徽章、ahead/behind 计数
-- **worktree 一等公民** — 新建/删除/锁定，在编辑器、终端、文件管理器中打开，删除走系统回收站
+- **工作树概览** — 查看当前目录、关联 Issue 或 PR、未提交改动、上游状态和最近提交。分支最近一次 Actions 运行和主工作区状态分开展示，README 标明来源分支
+- **工作树管理** — 从侧栏或顶栏切换，可在编辑器、终端和 Agent 中打开。默认仅从应用移除项目。主目录回收前会检查关联工作树和未提交改动，再列出回收范围
 - **从 issue/PR 一键开 worktree** — 自动建分支并持久化关联；已有 worktree 时直接跳转，是最顺滑的一条链路
 - **Issues / Pull Requests** — 表格视图（label、assignee、checks、review 状态）+ 详情，PR 可直接开 worktree 做本地 review
 - **Actions 面板** — workflow 列表、run 历史、查看日志、手动 dispatch、rerun/cancel，不用开网页就能管 CI
-- **右侧文件树 panel** — 懒加载目录树，git status 角标，单击预览（Markdown 渲染）、双击进编辑器
+- **文件面板** — 搜索文件名或相对路径，在全部文件和改动清单之间切换。单击预览，双击交给编辑器打开
+- **任务看板** — 关联 GitHub Issue 的卡片进入最后一列时关闭 Issue，离开时重开。拖拽和编辑状态使用相同规则，操作前显示受影响的编号
 - **Open in Agent** — 一键把项目/worktree 在 Codex 或 Kimi Code 中打开（[细节与安全边界](docs/open-in-agents.md)）
 - **自动更新** — 应用内检查并安装新版本，可在 About 面板查看当前版本
 

@@ -25,12 +25,13 @@ export function Toast() {
 export function Dialog() {
 	const dialog = useStore((s) => s.dialog);
 	// 关闭动画播完前保留最后一份配置，避免内容提前卸载。
-	const [shown, setShown] = useState<DialogState | null>(dialog);
+	const [last, setLast] = useState(dialog);
 	useEffect(() => {
-		if (dialog) setShown(dialog);
+		if (dialog) setLast(dialog);
 	}, [dialog]);
+	const shown = dialog ?? last;
 	if (!shown) return null;
-	return <DialogBody key={shown.title} open={!!dialog} dialog={shown} />;
+	return <DialogBody key={shown.instanceId} open={!!dialog} dialog={shown} />;
 }
 function DialogBody({ open, dialog }: { open: boolean; dialog: DialogState }) {
 	const contentRef = useRef<HTMLDivElement>(null);
