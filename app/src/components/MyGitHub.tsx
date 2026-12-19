@@ -243,6 +243,7 @@ export function relTime(iso: string): string {
 	const t = new Date(iso).getTime();
 	if (Number.isNaN(t)) return iso;
 	const s = Math.max(1, Math.floor((Date.now() - t) / 1000));
+	if (s < 60) return "刚刚";
 	if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
 	if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
 	if (s < 86400 * 7) return `${Math.floor(s / 86400)} 天前`;
