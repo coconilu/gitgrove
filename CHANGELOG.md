@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.3.11（2026-12-19）
+
+- feat: 全局记住 PR 状态筛选并在右侧抽屉查看描述 (#114)
+- fix: 刚创建的 PR 和其他相对时间在一分钟内显示刚刚
+- feat: 全局记住 PR 状态筛选并在右侧抽屉展示描述 (#113)
+
 ## v1.3.10（2026-11-29）
 
 - Merge pull request #111 from coconilu/feat/110-antigravity-and-hardening
