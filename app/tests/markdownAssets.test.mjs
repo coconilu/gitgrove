@@ -14,6 +14,28 @@ test("isLocalImageSrc: 相对路径视为本地", () => {
 	assert.equal(isLocalImageSrc("/docs/a.png"), true);
 });
 
+test("PR 正文：链接解析到 GitHub，不引用 WebView 或本地预览资源", () => {
+	const html =
+		'<a href="#discussion" target="_self">讨论</a>' +
+		'<a href="https://example.org/?a=1&amp;b=2">原文</a>' +
+		'<img src="https://github.com/user-attachments/assets/example" onerror="bad()">' +
+		'<a href="java&#x09;script:bad()">链接</a>' +
+		'<img src="asset://localhost/test.png">' +
+		'<img src="http://asset.localhost/test.png">' +
+		'<img src="https://asset.localhost/test.png">' +
+		'<a href="file:///C:/example">文件</a>';
+	const url = "https://github.com/example/repo/pull/5";
+	assert.equal(
+		sanitizeMarkdownHtml(html, url),
+		'<a href="' +
+			url +
+			'#discussion">讨论</a>' +
+			'<a href="https://example.org/?a=1&amp;b=2">原文</a>' +
+			'<img src="https://github.com/user-attachments/assets/example">' +
+			"<a>链接</a><img><img><img><a>文件</a>",
+	);
+});
+
 test("isLocalImageSrc: 远程与特殊地址保持不变", () => {
 	assert.equal(isLocalImageSrc("https://img.shields.io/badge/x"), false);
 	assert.equal(isLocalImageSrc("http://example.com/a.png"), false);

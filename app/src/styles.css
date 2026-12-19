@@ -1310,9 +1310,33 @@ button:disabled {
 	gap: 9px;
 	align-items: baseline;
 }
-.work-item-title a {
+.work-item-title a,
+.pr-trigger {
 	overflow-wrap: anywhere;
 	font-weight: 600;
+}
+/* 用标题按钮覆盖整行，独立的工作树按钮位于点击层上方。 */
+.work-item,
+.work-item > .btn {
+	position: relative;
+}
+.pr-trigger {
+	text-align: left;
+}
+.pr-trigger::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+.pr-trigger:hover,
+.pr-trigger:focus-visible {
+	color: #79b8ff;
+}
+.work-item:has(.pr-trigger:hover) {
+	background: var(--panel-2);
+}
+.work-item .worktree-meta {
+	overflow-wrap: anywhere;
 }
 .item-state {
 	font-size: 11px;
@@ -1828,6 +1852,124 @@ button:disabled {
 .dialog .ops {
 	justify-content: flex-end;
 	flex-wrap: wrap;
+}
+.dialog.pr-drawer {
+	inset: 0 0 0 auto;
+	transform: none;
+	width: 60vw;
+	max-height: none;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	border-left: 1px solid var(--border);
+	border-radius: 0;
+	background: var(--bg);
+	box-shadow: -12px 0 40px #0005;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+.pr-drawer[data-state="open"] {
+	animation: pr-slide-in 180ms ease-out;
+}
+.pr-drawer[data-state="closed"] {
+	animation: pr-slide-out 120ms ease-in;
+}
+@keyframes pr-slide-in {
+	from {
+		transform: translateX(100%);
+	}
+}
+@keyframes pr-slide-out {
+	to {
+		transform: translateX(100%);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.pr-drawer[data-state] {
+		animation: none;
+	}
+}
+.pr-drawer-header {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: 16px;
+	padding: 10px 16px 10px 24px;
+	background: var(--panel);
+	border-bottom: 1px solid var(--border);
+}
+.pr-drawer-header h3 {
+	margin: 0;
+	font-size: 14px;
+	font-weight: 600;
+}
+.pr-drawer-header a {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	color: #79b8ff;
+}
+.pr-drawer-header strong {
+	color: var(--text);
+	overflow-wrap: anywhere;
+}
+.pr-drawer-body {
+	overflow: auto;
+	padding: 24px;
+	font-size: 14px;
+	line-height: 1.65;
+	overflow-wrap: anywhere;
+}
+.pr-drawer-body .md {
+	background: none;
+	padding: 0;
+	border: 0;
+	margin: 0;
+	color: var(--text);
+}
+.pr-drawer-body .md :is(h1, h2, h3, h4, h5, h6) {
+	margin: 1.2em 0 0.6em;
+	font-size: 1.15em;
+	font-weight: 600;
+	line-height: 1.3;
+}
+.pr-drawer-body .md :is(h1, h2) {
+	font-size: 1.5em;
+	padding-bottom: 0.3em;
+	border-bottom: 1px solid var(--border);
+}
+.pr-drawer-body .md > :first-child {
+	margin-top: 0;
+}
+.pr-drawer-body ul {
+	list-style: disc;
+}
+.pr-drawer-body ol {
+	list-style: decimal;
+}
+.pr-drawer-body li + li {
+	margin-top: 0.25em;
+}
+.pr-drawer-body li:has(> input[type="checkbox"]:first-child) {
+	list-style: none;
+	margin-left: -20px;
+}
+.pr-drawer-body :is(blockquote, pre, table) {
+	margin-block: 1em;
+}
+.pr-drawer-body blockquote {
+	padding-left: 1em;
+	border-left: 4px solid var(--border);
+	color: var(--muted);
+}
+.pr-drawer-body table {
+	display: block;
+	overflow-x: auto;
+}
+.pr-drawer-body a[href] {
+	color: #79b8ff;
+	text-decoration: underline;
 }
 @media (max-width: 1180px) {
 	.ctx {

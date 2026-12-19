@@ -748,6 +748,7 @@ pub struct PrInfo {
     pub head_ref: String,
     pub url: String,
     pub created_at: String,
+    pub body: Option<String>,
 }
 
 #[tauri::command]
@@ -761,10 +762,13 @@ pub async fn list_prs(state: State<'_, AppState>, owner: String, repo: String) -
         &[("state", "all"), ("per_page", "100")],
     )
     .await?;
-    Ok(v.as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
+    Ok(parse_prs(&v))
+}
+
+fn parse_prs(v: &Value) -> Vec<PrInfo> {
+    v.as_array()
+        .into_iter()
+        .flatten()
         .map(|i| PrInfo {
             number: i["number"].as_u64().unwrap_or(0),
             title: i["title"].as_str().unwrap_or("").into(),
@@ -775,8 +779,25 @@ pub async fn list_prs(state: State<'_, AppState>, owner: String, repo: String) -
             head_ref: i["head"]["ref"].as_str().unwrap_or("").into(),
             url: i["html_url"].as_str().unwrap_or("").into(),
             created_at: i["created_at"].as_str().unwrap_or("").into(),
+            body: i["body"].as_str().map(str::to_owned),
         })
-        .collect())
+        .collect()
+}
+
+#[test]
+fn pr_list_preserves_markdown_and_nullable_description() {
+    let body = "## Summary\r\n\r\n- **变更**\r\n- [x] 已验证";
+    let prs = parse_prs(&json!([
+        { "body": body, "user": { "login": "alice" }, "created_at": "2026-01-02T00:00:00Z" },
+        { "body": null },
+        {}
+    ]));
+    let payload = serde_json::to_value(prs).unwrap();
+    assert_eq!(payload[0]["body"], body);
+    assert_eq!(payload[0]["user"], "alice");
+    assert_eq!(payload[0]["createdAt"], "2026-01-02T00:00:00Z");
+    assert_eq!(payload[1].get("body"), Some(&Value::Null));
+    assert_eq!(payload[2].get("body"), Some(&Value::Null));
 }
 
 #[derive(Serialize, Clone)]
