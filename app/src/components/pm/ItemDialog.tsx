@@ -14,7 +14,13 @@ import {
 } from "../ui/dialog";
 import { Input, Textarea } from "../ui/input";
 import { Select } from "../ui/select";
-import { PRIORITIES, PRIORITY_LABELS, repoName } from "./model";
+import {
+	doneStatusId,
+	PRIORITIES,
+	PRIORITY_LABELS,
+	repoName,
+	writebackPlan,
+} from "./model";
 
 const NONE = "__none__";
 
@@ -59,6 +65,7 @@ export default function ItemDialog({
 	const [dueDate, setDueDate] = useState(item?.dueDate ?? "");
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
+	const plan = item && writebackPlan(item, status, doneStatusId(statuses));
 
 	const run = async (action: () => Promise<void>) => {
 		setBusy(true);
@@ -67,7 +74,7 @@ export default function ItemDialog({
 			await action();
 			onClose();
 		} catch (e) {
-			setError(String(e));
+			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			setBusy(false);
 		}
@@ -93,17 +100,19 @@ export default function ItemDialog({
 		});
 
 	return (
-		<DialogRoot open onOpenChange={(open) => !open && onClose()}>
+		<DialogRoot open onOpenChange={(open) => !open && !busy && onClose()}>
 			<DialogContent aria-label={item ? "编辑任务" : "新建任务"}>
 				<DialogTitle>{item ? "编辑任务" : "新建任务"}</DialogTitle>
 				<DialogDescription className="muted">
-					{item ? "保存后写回本地数据库。" : "任务会进入所选看板列。"}
+					{plan
+						? `保存将同步${plan.closed ? "关闭" : "重开"} GitHub Issue ${item?.githubRef}。`
+						: item
+							? "保存后写回本地数据库。"
+							: "任务会进入所选看板列。"}
 				</DialogDescription>
 				{item?.githubRef && item.manualLock && (
 					<div className="pm-lock-row">
-						<span className="muted">
-							🔒 已锁定：手动拖动过，同步不再自动迁移列位置。
-						</span>
+						<span className="muted">已手动更改状态，同步时保留当前列。</span>
 						<Button
 							size="sm"
 							disabled={busy}
@@ -245,7 +254,15 @@ export default function ItemDialog({
 							disabled={busy || !title.trim()}
 							onClick={() => void submit()}
 						>
-							{busy ? "保存中…" : item ? "保存" : "创建"}
+							{busy
+								? "保存中…"
+								: plan
+									? plan.closed
+										? "保存并关闭 Issue"
+										: "保存并重开 Issue"
+									: item
+										? "保存"
+										: "创建"}
 						</Button>
 					</div>
 				</div>

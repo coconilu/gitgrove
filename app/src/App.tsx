@@ -1,7 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
-import { PanelLeft, PanelRight, Settings } from "lucide-react";
+import { BookOpen, PanelLeft, PanelRight, Settings } from "lucide-react";
 import { useEffect, useState } from "react";
-import { addLocalFolder, CheckoutActions } from "./components/CheckoutActions";
+import {
+	addLocalFolder,
+	CheckoutActions,
+	CheckoutSwitcher,
+} from "./components/CheckoutActions";
 import { Dialog, Toast } from "./components/Dialog";
 import FilePreview from "./components/FilePreview";
 import FileTreePanel from "./components/FileTreePanel";
@@ -30,12 +34,28 @@ export default function App() {
 		refreshStatusMap,
 		layout,
 		setLayout,
+		compact,
+		filesOverlay,
+		filesView,
+		hideFiles,
+		showFiles,
 		projectsError,
 		projectsLoading,
 		refreshProjects,
 	} = useStore();
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [localMode, setLocalMode] = useState(false);
+	const filesOpen = compact ? filesOverlay : layout.filesOpen;
+
+	// 窄窗口临时抽屉单独控制，避免缩窗时自动遮住主操作，或改写宽屏偏好。
+	useEffect(() => {
+		const media = window.matchMedia("(max-width: 1180px)");
+		const sync = () =>
+			useStore.setState({ compact: media.matches, filesOverlay: false });
+		sync();
+		media.addEventListener("change", sync);
+		return () => media.removeEventListener("change", sync);
+	}, []);
 
 	useEffect(() => {
 		init();
@@ -57,16 +77,16 @@ export default function App() {
 		return () => clearInterval(timer);
 	}, []);
 
-	const selectedCheckout = activeCheckout(projects, sel);
-	const selectedCid = selectedCheckout?.c.id;
-	// 切换工作树或显式刷新项目后读取状态；仅切换同一工作树内的文件不重复请求。
-	// biome-ignore lint/correctness/useExhaustiveDependencies: 以 checkout id 和项目快照作为刷新边界
+	const hit = activeCheckout(projects, sel);
+	const checkout = hit?.c;
+	const repo = hit?.p;
+	// 分支运行一次覆盖整个项目，切换同项目的工作树只重读本地改动。
 	useEffect(() => {
-		if (selectedCheckout) {
-			refreshStatusMap(selectedCheckout.c);
-			refreshCi(selectedCheckout.p);
-		}
-	}, [selectedCid, projects]);
+		if (checkout) void refreshStatusMap(checkout);
+	}, [checkout, refreshStatusMap]);
+	useEffect(() => {
+		if (repo) void refreshCi(repo);
+	}, [repo, refreshCi]);
 
 	if (!authLoaded)
 		return (
@@ -101,15 +121,12 @@ export default function App() {
 			</div>
 		);
 
-	const pid =
-		sel?.kind === "project"
-			? sel.pid
-			: sel
-				? activeCheckout(projects, sel)?.p.id
-				: projects[0]?.id;
-	const project = projects.find((x) => x.id === pid) ?? projects[0];
-
-	const hit = activeCheckout(projects, sel);
+	const project =
+		repo ??
+		(sel?.kind === "project"
+			? projects.find((p) => p.id === sel.pid)
+			: undefined) ??
+		projects[0];
 	return (
 		<div
 			className="app"
@@ -122,7 +139,7 @@ export default function App() {
 		>
 			{layout.sidebarOpen && (
 				<>
-					<Sidebar />
+					<Sidebar onSettings={() => setSettingsOpen(true)} />
 					<ResizeHandle
 						label="项目面板宽度"
 						min={200}
@@ -141,46 +158,50 @@ export default function App() {
 			)}
 			<main className="main">
 				<header className="workspace-header">
-					<IconButton
-						icon={PanelLeft}
-						label={layout.sidebarOpen ? "收起项目面板" : "显示项目面板"}
-						aria-expanded={layout.sidebarOpen}
-						aria-controls="project-sidebar"
-						onClick={() => setLayout({ sidebarOpen: !layout.sidebarOpen })}
-					/>
+					{!layout.sidebarOpen && (
+						<IconButton
+							icon={PanelLeft}
+							label="显示项目面板"
+							aria-expanded={layout.sidebarOpen}
+							aria-controls="project-sidebar"
+							onClick={() => setLayout({ sidebarOpen: !layout.sidebarOpen })}
+						/>
+					)}
 					<div className="workspace-identity">
-						<strong>
+						<BookOpen size={19} aria-hidden />
+						<strong title={project?.localPath}>
 							{view === "github"
 								? "GitHub 仓库"
-								: (project?.name ?? "本地项目")}
+								: project?.providerIdentity
+									? project.providerIdentity.owner +
+										" / " +
+										project.providerIdentity.repo
+									: (project?.name ?? "本地项目")}
 						</strong>
-						<span>
-							{view === "github"
-								? "查找仓库，开始本地工作"
-								: hit
-									? hit.c.branch +
-										(hit.c.isPrimary ? " · 主工作区" : " · 工作树")
-									: "添加项目开始工作"}
-						</span>
+						{view === "projects" && hit && (
+							<CheckoutSwitcher p={hit.p} c={hit.c} />
+						)}
 					</div>
 					{view === "projects" && hit && (
 						<CheckoutActions p={hit.p} c={hit.c} />
 					)}
-					{view === "projects" && (
+					{view === "projects" && !filesOpen && (
 						<IconButton
 							icon={PanelRight}
-							label={layout.filesOpen ? "收起文件面板" : "显示文件面板"}
+							label="显示文件面板"
 							disabled={!hit}
-							aria-expanded={layout.filesOpen}
+							aria-expanded={filesOpen}
 							aria-controls="file-panel"
-							onClick={() => setLayout({ filesOpen: !layout.filesOpen })}
+							onClick={() => showFiles(filesView)}
 						/>
 					)}
-					<IconButton
-						label="打开设置"
-						icon={Settings}
-						onClick={() => setSettingsOpen(true)}
-					/>
+					{!layout.sidebarOpen && (
+						<IconButton
+							label="打开设置"
+							icon={Settings}
+							onClick={() => setSettingsOpen(true)}
+						/>
+					)}
 				</header>
 				{view === "github" ? (
 					<MyGitHub />
@@ -210,7 +231,7 @@ export default function App() {
 					</div>
 				)}
 			</main>
-			{view === "projects" && hit && layout.filesOpen && (
+			{view === "projects" && hit && filesOpen && (
 				<>
 					<ResizeHandle
 						label="文件面板宽度"
@@ -223,9 +244,9 @@ export default function App() {
 					<button
 						className="files-scrim"
 						aria-label="关闭浮动文件面板"
-						onClick={() => setLayout({ filesOpen: false })}
+						onClick={hideFiles}
 					/>
-					<FileTreePanel />
+					<FileTreePanel key={hit.c.id} />
 				</>
 			)}
 			<Toast />
