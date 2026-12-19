@@ -62,7 +62,11 @@ cargo test --manifest-path app/src-tauri/Cargo.toml --lib agents::tests::desktop
 
 **release.yml**（一键发版）：只有手动 `workflow_dispatch`（patch/minor/major/none）一个触发器，`workflow_run` 与 `issues: [closed]` 都已删除。流程为 prepare（bump 版本 + 自动合并版本 PR；master HEAD 已有绿 CI 时走快速通道，命中分支保护的 405 拒绝则回退等待该 PR 的 CI）→ version（校验提交与 CI）→ build（Windows + macOS 矩阵打包）→ publish（生成 updater manifest `latest.json`、创建并发布 GitHub Release）。两个 workflow 的 Rust job 都挂 `Swatinem/rust-cache@v2`，但 `gitgrove-CI-*` 与 `gitgrove-Release-*` 是互不相通的缓存命名空间，首次发版仍是冷缓存。详细操作、提速说明与发版时长基准见 [.github/RELEASING.md](../.github/RELEASING.md)。
 
-应用内置 `tauri-plugin-updater`，从 `releases/latest/download/latest.json` 检查更新，用户可在 About 面板查看版本并安装更新。
+应用使用 `tauri-plugin-updater` 从 `releases/latest/download/latest.json` 检查更新。「设置 → 关于」和更新提示共用同一任务。清单检查超时 15 秒，每次安装包下载请求超时 360 秒。临时网络故障、HTTP 408、429 或 5xx 最多自动重试 3 次，默认等待 2、4、8 秒。如服务器指定更长的等待秒数，会尊重该值，超过 360 秒时提示稍后手动重试。
+
+Rust 命令 `install_update` 从当前窗口的更新句柄取得下载地址和签名，将未完成的文件保存在应用缓存目录的 `updates` 子目录。重试或重启后再次点击更新时，只有版本、地址和签名一致才从原偏移继续。服务器不支持续传时重新下载。完整包通过内置公钥验证后，才把同一份字节交给 Tauri 安装。缓存读写、签名和安装失败不会自动重试。
+
+常规 `cargo test --lib` 使用回环 HTTP 服务模拟断流、限流和异常响应。需要验证真实发布链路时，在仓库根目录运行 `cargo test --locked --manifest-path app/src-tauri/Cargo.toml --lib updater::tests::live_release_resumes_and_verifies -- --ignored --nocapture`。它从 GitHub 获取已发布的包，在临时目录中模拟中断并验签，不启动安装程序。
 
 ## 提交约定
 

@@ -109,33 +109,75 @@ test("下载中关闭提示、重复点击与后台检查不取消或重复安�
 	const pending = deferred();
 	let onProgress;
 	let installs = 0;
+	let checks = 0;
 	const f = fixture({
-		check: async () => ({
-			version: "0.2.0",
-			close: async () => {},
-			downloadAndInstall: (notify) => {
-				installs++;
-				onProgress = notify;
-				return pending.promise;
-			},
-		}),
+		check: async () => {
+			checks++;
+			return {
+				version: "0.2.0",
+				close: async () => {},
+				downloadAndInstall: (notify) => {
+					installs++;
+					onProgress = notify;
+					return pending.promise;
+				},
+			};
+		},
 	});
 	await Promise.all([
 		f.controller.loadVersion(),
 		f.controller.checkForUpdates(),
 	]);
 	const installing = f.controller.install();
-	onProgress({ event: "Started", data: { contentLength: 1000 } });
-	onProgress({ event: "Progress", data: { chunkLength: 400 } });
+	onProgress({
+		event: "Progress",
+		total: 1000,
+		downloaded: 400,
+		resumed: false,
+	});
 	f.controller.dismiss();
 	await Promise.all([f.controller.install(), f.controller.checkForUpdates()]);
 	assert.equal(installs, 1);
 	assert.equal(f.controller.store.getState().downloaded, 400);
 	assert.equal(f.controller.store.getState().installStatus, "downloading");
-	onProgress({ event: "Finished" });
+	onProgress({
+		event: "Retrying",
+		reason: "下载超时（360 秒）",
+		retry: 1,
+		maxRetries: 3,
+		delaySecs: 2,
+	});
+	assert.equal(f.controller.store.getState().installStatus, "retrying");
+	assert.equal(f.controller.store.getState().retry.retry, 1);
+	await Promise.all([f.controller.install(), f.controller.checkForUpdates()]);
+	onProgress({
+		event: "Progress",
+		total: 1000,
+		downloaded: 400,
+		resumed: true,
+	});
+	assert.equal(f.controller.store.getState().downloaded, 400);
+	assert.equal(f.controller.store.getState().resumed, true);
+	assert.equal(f.controller.store.getState().retry, null);
+	onProgress({ event: "Progress", total: null, downloaded: 0, resumed: false });
+	assert.equal(f.controller.store.getState().downloaded, 0);
+	assert.equal(f.controller.store.getState().total, null);
+	onProgress({ event: "Verifying" });
+	assert.equal(f.controller.store.getState().installStatus, "verifying");
+	await Promise.all([f.controller.install(), f.controller.checkForUpdates()]);
+	assert.equal(installs, 1);
+	assert.equal(checks, 1);
+	onProgress({ event: "Installing" });
 	assert.equal(f.controller.store.getState().installStatus, "installing");
 	pending.resolve();
 	await installing;
+	assert.equal(f.controller.store.getState().installStatus, "installed");
+	onProgress({
+		event: "Progress",
+		total: 1000,
+		downloaded: 999,
+		resumed: false,
+	});
 	assert.equal(f.controller.store.getState().installStatus, "installed");
 	assert.equal(f.controller.store.getState().currentVersion, "0.1.2");
 	await f.controller.install();
@@ -156,9 +198,38 @@ test("更新失败后释放忙碌锁，可从同一可用版本重试", async ()
 	await f.controller.checkForUpdates();
 	await f.controller.install();
 	assert.equal(f.controller.store.getState().installStatus, "error");
+	assert.equal(f.controller.store.getState().installError, "installer failed");
+	await f.controller.checkForUpdates();
+	assert.equal(f.controller.store.getState().installError, "installer failed");
 	await f.controller.install();
+	assert.equal(f.controller.store.getState().installError, "");
 	assert.equal(installs, 2);
 	assert.equal(f.controller.store.getState().installStatus, "installed");
+});
+
+test("下载与检查错误分别展示，隐藏重定向参数，新版本不沿用旧错误", async () => {
+	const f = fixture();
+	f.deps.check = async () => ({
+		version: "0.2.0",
+		close: async () => {},
+		downloadAndInstall: async () => {
+			throw "更新服务器返回 HTTP 503，自动重试 3 次后仍未完成。";
+		},
+	});
+	await f.controller.checkForUpdates();
+	await f.controller.install();
+	f.deps.check = async () => {
+		throw new Error("连接失败 https://example.com/path?sig=SECRET");
+	};
+	await f.controller.checkForUpdates();
+	const state = f.controller.store.getState();
+	assert.match(state.installError, /HTTP 503.*3 次/);
+	assert.equal(state.checkError, "连接失败 example.com");
+	f.deps.check = async () => ({ version: "0.3.0", close: async () => {} });
+	await f.controller.checkForUpdates();
+	assert.equal(f.controller.store.getState().checkError, "");
+	assert.equal(f.controller.store.getState().installError, "");
+	assert.equal(f.controller.store.getState().installStatus, "idle");
 });
 
 test("后续检查失败保留已发现的更新，仍可安装；成功的空结果清除旧信息", async () => {

@@ -6,6 +6,7 @@ mod launch;
 mod pm;
 mod projects;
 mod store;
+mod updater;
 #[cfg(windows)]
 mod window_theme;
 
@@ -117,6 +118,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            updater::install_update,
             // 认证
             github::auth_status,
             github::login_pat,

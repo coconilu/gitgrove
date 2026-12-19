@@ -1,8 +1,27 @@
-import type { Update } from "@tauri-apps/plugin-updater";
 import { createStore } from "zustand/vanilla";
 
 export const DISMISSED_UPDATES_KEY = "gitgrove.updates.dismissed.v1";
-type UpdateHandle = Pick<Update, "version" | "downloadAndInstall" | "close">;
+export type UpdateEvent =
+	| {
+			event: "Progress";
+			downloaded: number;
+			total: number | null;
+			resumed: boolean;
+	  }
+	| {
+			event: "Retrying";
+			retry: number;
+			maxRetries: number;
+			delaySecs: number;
+			reason: string;
+	  }
+	| { event: "Verifying" }
+	| { event: "Installing" };
+type UpdateHandle = {
+	version: string;
+	downloadAndInstall: (notify: (event: UpdateEvent) => void) => Promise<void>;
+	close: () => Promise<void>;
+};
 type Dependencies = {
 	getVersion: () => Promise<string>;
 	check: () => Promise<UpdateHandle | null>;
@@ -12,6 +31,8 @@ type Dependencies = {
 export type InstallStatus =
 	| "idle"
 	| "downloading"
+	| "retrying"
+	| "verifying"
 	| "installing"
 	| "installed"
 	| "error";
@@ -22,7 +43,11 @@ export interface UpdateState {
 	availableVersion: string | null;
 	dismissedVersions: string[];
 	checkStatus: "idle" | "checking" | "checked" | "error";
+	checkError: string;
 	installStatus: InstallStatus;
+	installError: string;
+	retry: Extract<UpdateEvent, { event: "Retrying" }> | null;
+	resumed: boolean;
 	downloaded: number;
 	total: number | null;
 }
@@ -30,10 +55,37 @@ export interface UpdateState {
 export function installLocked(status: InstallStatus) {
 	return (
 		status === "downloading" ||
+		status === "retrying" ||
+		status === "verifying" ||
 		status === "installing" ||
 		status === "installed"
 	);
 }
+
+// 网络错误可能携带 GitHub 临时下载地址，不将签名参数显示到界面。
+function errorText(error: unknown): string {
+	const message = error instanceof Error ? error.message : String(error ?? "");
+	return (
+		message
+			.replace(/https?:\/\/[^\s)]+/gi, (url) => {
+				try {
+					return new URL(url).hostname;
+				} catch {
+					return "更新服务器";
+				}
+			})
+			.trim()
+			.slice(0, 300) || "未收到具体错误信息，请重试。"
+	);
+}
+
+const resetTransfer = {
+	installError: "",
+	retry: null,
+	resumed: false,
+	downloaded: 0,
+	total: null,
+};
 
 // The updater handle belongs to the app, never to a toast or an open dialog.
 export function createUpdateController(deps: Dependencies) {
@@ -55,9 +107,9 @@ export function createUpdateController(deps: Dependencies) {
 		availableVersion: null,
 		dismissedVersions,
 		checkStatus: "idle",
+		checkError: "",
 		installStatus: "idle",
-		downloaded: 0,
-		total: null,
+		...resetTransfer,
 	}));
 	const release = async (handle: UpdateHandle | null) => {
 		try {
@@ -84,22 +136,25 @@ export function createUpdateController(deps: Dependencies) {
 		const state = store.getState();
 		if (state.checkStatus === "checking" || installLocked(state.installStatus))
 			return;
-		store.setState({ checkStatus: "checking" });
+		store.setState({ checkStatus: "checking", checkError: "" });
 		try {
 			const next = await deps.check();
 			const previous = candidate;
 			candidate = next;
+			const keepError =
+				state.installStatus === "error" &&
+				next?.version === state.availableVersion;
 			store.setState({
 				availableVersion: next?.version ?? null,
 				checkStatus: "checked",
-				installStatus: "idle",
-				downloaded: 0,
-				total: null,
+				...(keepError
+					? {}
+					: { ...resetTransfer, installStatus: "idle" as const }),
 			});
 			if (previous !== next) await release(previous);
-		} catch {
+		} catch (error) {
 			// Keep an already discovered update usable when a later check fails.
-			store.setState({ checkStatus: "error" });
+			store.setState({ checkStatus: "error", checkError: errorText(error) });
 		}
 	};
 
@@ -128,31 +183,43 @@ export function createUpdateController(deps: Dependencies) {
 		// Set the shared lock synchronously, before the first asynchronous operation.
 		store.setState({
 			installStatus: "downloading",
-			downloaded: 0,
-			total: null,
+			...resetTransfer,
 		});
+		let active = true;
 		try {
-			await selected.downloadAndInstall(
-				(event) => {
-					if (event.event === "Started") {
+			await selected.downloadAndInstall((event) => {
+				if (!active) return;
+				switch (event.event) {
+					case "Progress":
 						store.setState({
-							total: event.data.contentLength ?? null,
-							downloaded: 0,
+							installStatus: "downloading",
+							downloaded: event.downloaded,
+							total: event.total,
+							resumed: event.resumed,
+							retry: null,
 						});
-					} else if (event.event === "Progress") {
-						store.setState((s) => ({
-							downloaded: s.downloaded + event.data.chunkLength,
-						}));
-					} else {
-						store.setState({ installStatus: "installing" });
-					}
-				},
-				{ timeout: 120_000 },
-			);
+						break;
+					case "Retrying":
+						store.setState({ installStatus: "retrying", retry: event });
+						break;
+					case "Verifying":
+						store.setState({ installStatus: "verifying", retry: null });
+						break;
+					case "Installing":
+						store.setState({ installStatus: "installing", retry: null });
+						break;
+				}
+			});
 			// Windows exits into the installer. Other platforms need a manual restart.
 			store.setState({ installStatus: "installed" });
-		} catch {
-			store.setState({ installStatus: "error" });
+		} catch (error) {
+			store.setState({
+				installStatus: "error",
+				retry: null,
+				installError: errorText(error),
+			});
+		} finally {
+			active = false;
 		}
 	};
 

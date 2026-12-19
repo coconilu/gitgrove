@@ -856,6 +856,20 @@ pre.code {
 	margin-top: 8px;
 	line-height: 1.6;
 }
+.update-progress {
+	display: flex;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 2px 12px;
+	font-variant-numeric: tabular-nums;
+}
+.update-retry {
+	color: var(--yellow);
+	margin-bottom: 4px;
+}
+.update-feedback .inline-error {
+	margin-bottom: 0;
+}
 .update-feedback progress {
 	display: block;
 	width: 100%;

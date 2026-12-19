@@ -36,7 +36,7 @@ GitHub Desktop 把 worktree 当配角、不管 Actions；Orca 的 worktree 最�
 - **文件面板** — 搜索文件名或相对路径，在全部文件和改动清单之间切换。单击预览，双击交给编辑器打开
 - **任务看板** — 关联 GitHub Issue 的卡片进入最后一列时关闭 Issue，离开时重开。拖拽和编辑状态使用相同规则，操作前显示受影响的编号
 - **Open in Agent** — 一键把项目/worktree 在 Codex 或 Kimi Code 中打开（[细节与安全边界](docs/open-in-agents.md)）
-- **自动更新** — 应用内检查并安装新版本，可在 About 面板查看当前版本
+- **自动更新** — 应用内检查、下载并安装新版本。下载中断时自动重试，支持重启后断点续传。可在「设置 → 关于」查看进度和失败原因
 
 | My GitHub 与一键 clone | Issues 表格与「开 worktree」 | Actions 面板 |
 | --- | --- | --- |
