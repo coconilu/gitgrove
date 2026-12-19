@@ -67,7 +67,8 @@ const defaultLayout: Layout = {
 	issueFilter: "open",
 	prFilter: "open",
 };
-export function readWorkItemFilter(value: unknown): WorkItemFilter {
+// Issues 沿用 PR 的三个状态值，两个偏好分别校验、独立回退。
+export function readPrFilter(value: unknown): WorkItemFilter {
 	return value === "closed" || value === "all" ? value : "open";
 }
 /** 展开记录 → 持久化的展开 id 集合（顺序稳定，去重）。 */
@@ -105,8 +106,8 @@ function readLayout(): Layout {
 				: 280,
 			expandedProjects: readExpandedProjects(value.expandedProjects),
 			groupBy: value.groupBy === "status" ? "status" : "repo",
-			issueFilter: readWorkItemFilter(value.issueFilter),
-			prFilter: readWorkItemFilter(value.prFilter),
+			issueFilter: readPrFilter(value.issueFilter),
+			prFilter: readPrFilter(value.prFilter),
 		};
 	} catch {
 		return defaultLayout;

@@ -4,7 +4,7 @@ import { memo, useEffect, useState } from "react";
 import * as api from "../api";
 import { fetchProject, pullCheckout } from "../api-sync";
 import { ciStatus, TAB_LABELS, TABS } from "../navigation";
-import { activeCheckout, readWorkItemFilter, useStore } from "../store";
+import { activeCheckout, readPrFilter, useStore } from "../store";
 import type { CiStatus, IssueInfo, PrInfo, Project, RunInfo } from "../types";
 import { abText, CiBadge, LinkBadge, newWorktree } from "./CheckoutActions";
 import IconButton from "./IconButton";
@@ -677,7 +677,7 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 					value={filter}
 					onValueChange={(v) => {
 						s.setWorkItemFocus(null);
-						s.setLayout({ [filterKey]: readWorkItemFilter(v) });
+						s.setLayout({ [filterKey]: readPrFilter(v) });
 					}}
 					options={[
 						{ value: "open", label: "开放" },
