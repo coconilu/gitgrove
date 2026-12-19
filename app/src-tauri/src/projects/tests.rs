@@ -1,0 +1,171 @@
+use super::removal;
+use crate::git::{self, Upstream};
+use std::fs;
+use std::path::PathBuf;
+
+// 每个测试只操作自己的空仓库，不访问 GitHub、用户配置或系统回收站。
+struct Repo {
+    root: PathBuf,
+    main: PathBuf,
+}
+
+impl Repo {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("gitgrove-test-{}", ulid::Ulid::generate()));
+        fs::create_dir(&root).unwrap();
+        #[cfg(unix)]
+        let root = root.canonicalize().unwrap();
+        let main = root.join("main repo");
+        fs::create_dir(&main).unwrap();
+        git::run_in(&main, &["init", "-b", "main"]).unwrap();
+        Self { root, main }
+    }
+
+    fn commit(&self, message: &str) {
+        git::run_in(
+            &self.main,
+            &[
+                "-c",
+                "user.name=GitGrove",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        )
+        .unwrap();
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn no_upstream_and_gone_are_not_synced() {
+    let repo = Repo::new();
+    repo.commit("initial");
+    let path = &repo.main;
+    let check = |expected| {
+        let tracking = git::tracking_for(path, "main");
+        assert_eq!(tracking.upstream, expected);
+        let local = git::branches(path)
+            .unwrap()
+            .into_iter()
+            .find(|b| !b.remote && b.name == "main")
+            .unwrap();
+        assert_eq!(local.tracking, tracking);
+        tracking
+    };
+    check(Upstream::NoUpstream);
+    git::run_in(path, &["remote", "add", "origin", "."]).unwrap();
+    git::run_in(path, &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+    git::run_in(path, &["branch", "--set-upstream-to=origin/main"]).unwrap();
+    let synced = check(Upstream::Tracked);
+    assert_eq!((synced.ahead, synced.behind), (0, 0));
+    repo.commit("second");
+    assert_eq!(check(Upstream::Tracked).ahead, 1);
+    git::run_in(path, &["update-ref", "-d", "refs/remotes/origin/main"]).unwrap();
+    check(Upstream::Gone);
+    assert_eq!(
+        git::tracking_for(&repo.root, "missing").upstream,
+        Upstream::Unknown
+    );
+}
+
+#[test]
+fn preview_requires_main_root_and_rechecks_dirty_and_external_worktrees() {
+    let repo = Repo::new();
+    let path = &repo.main;
+    repo.commit("init");
+    let first = removal::preview(path).unwrap();
+    let nested = path.join("sub");
+    fs::create_dir(&nested).unwrap();
+    assert!(removal::preview(&nested).is_err());
+    let file = nested.join("change.txt");
+    fs::write(&file, "draft").unwrap();
+    assert!(removal::preview(path).is_err());
+    git::run_in(path, &["add", "sub/change.txt"]).unwrap();
+    assert!(removal::preview(path).is_err());
+    repo.commit("changed");
+    assert_ne!(first, removal::preview(path).unwrap());
+
+    let other = repo.root.join("outside review");
+    git::worktree_add(path, &other, "review", true, None).unwrap();
+    assert!(removal::preview(path)
+        .unwrap_err()
+        .contains("outside review"));
+    assert!(removal::preview(&other).is_err());
+    assert!(removal::check_worktree(path, path).is_err());
+    assert!(removal::check_worktree(path, &repo.root).is_err());
+    assert!(removal::check_worktree(&other, path).is_err());
+    removal::check_worktree(path, &other).unwrap();
+    git::worktree_lock(&other, true).unwrap();
+    assert!(removal::preview(path).unwrap_err().contains("已锁定"));
+    assert!(removal::check_worktree(path, &other)
+        .unwrap_err()
+        .contains("已锁定"));
+    git::worktree_lock(&other, false).unwrap();
+    fs::write(other.join("edit.txt"), "keep").unwrap();
+    assert!(removal::check_worktree(path, &other).is_err());
+    assert!(file.exists() && other.join("edit.txt").exists());
+}
+
+#[test]
+fn push_guard_rejects_stale_branches_and_foreign_checkouts() {
+    let repo = Repo::new();
+    repo.commit("initial");
+    let path = repo.root.join("feature");
+    git::worktree_add(&repo.main, &path, "fix/47-login", true, None).unwrap();
+    let validate =
+        |main: &PathBuf, branch: &str, base: &str| super::pr_branches(main, &path, branch, base);
+    assert_eq!(
+        validate(&repo.main, "fix/47-login", "main").unwrap(),
+        ("fix/47-login".into(), "main".into())
+    );
+    assert!(validate(&repo.main, "fix/48-csv", "main").is_err());
+    assert!(validate(&repo.main, "fix/47-login", "master").is_err());
+    let other = Repo::new();
+    other.commit("other");
+    assert!(validate(&other.main, "fix/47-login", "main").is_err());
+    git::run_in(&path, &["switch", "-c", "changed-elsewhere"]).unwrap();
+    assert!(validate(&repo.main, "fix/47-login", "main").is_err());
+}
+
+#[test]
+fn current_checkout_history_and_nested_search_work_without_a_remote() {
+    let repo = Repo::new();
+    let path = &repo.main;
+    assert!(git::commits(path, 0, 4).unwrap().is_empty());
+    let nested = path.join("src").join("auth");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("login.ts"), "demo").unwrap();
+    fs::write(path.join(".gitignore"), "skip-*\n").unwrap();
+    fs::write(path.join("skip-login.ts"), "ignored").unwrap();
+    assert_eq!(
+        git::search_files(path, "LOGIN").unwrap(),
+        ["src/auth/login.ts"]
+    );
+    assert!(git::status_porcelain(path)
+        .unwrap()
+        .changes
+        .iter()
+        .any(|e| e.path == "src/auth/login.ts"));
+    git::run_in(path, &["add", "."]).unwrap();
+    repo.commit("初始提交");
+    let other = repo.root.join("feature");
+    git::worktree_add(path, &other, "feature", true, None).unwrap();
+    repo.commit("second");
+    assert_eq!(git::commits(path, 0, 1).unwrap()[0].subject, "second");
+    assert_eq!(git::commits(path, 1, 1).unwrap()[0].subject, "初始提交");
+    assert_eq!(git::commits(&other, 0, 3).unwrap()[0].subject, "初始提交");
+    assert_eq!(
+        git::search_files(&other, r"src\auth").unwrap(),
+        ["src/auth/login.ts"]
+    );
+}

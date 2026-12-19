@@ -3,13 +3,21 @@ import { ArrowUpRight, RefreshCw, X } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 import * as api from "../api";
 import { fetchProject, pullCheckout } from "../api-sync";
-import { ciStatus, TAB_LABELS, TABS } from "../navigation";
+import {
+	branchRun,
+	ciStatus,
+	matchesWorkItem,
+	prSourceCheckout,
+	TAB_LABELS,
+	TABS,
+} from "../navigation";
 import { activeCheckout, readPrFilter, useStore } from "../store";
-import type { CiStatus, IssueInfo, PrInfo, Project, RunInfo } from "../types";
+import type { CiStatus, IssueInfo, PrInfo, Project } from "../types";
 import { abText, CiBadge, LinkBadge, newWorktree } from "./CheckoutActions";
 import IconButton from "./IconButton";
 import MarkdownView from "./MarkdownView";
 import { relTime } from "./MyGitHub";
+import Overview from "./Overview";
 import PmPanel from "./pm/PmPanel";
 import { ResourceState, useResource } from "./ResourceState";
 import {
@@ -45,7 +53,10 @@ export function ProjectTabs() {
 export default function ProjectDetail({ p }: { p: Project }) {
 	const tab = useStore((s) => s.tab);
 	return (
-		<div className="content" id="project-content">
+		<div
+			className={tab === "Overview" ? "content overview-content" : "content"}
+			id="project-content"
+		>
 			{tab === "Overview" && <Overview p={p} />}
 			{tab === "Worktrees & Branches" && <Worktrees p={p} />}
 			{tab === "Issues" && <WorkItems p={p} kind="issue" />}
@@ -82,148 +93,17 @@ function NoGitHub() {
 		/>
 	);
 }
-function Overview({ p }: { p: Project }) {
-	const gh = p.providerIdentity;
-	const setTab = useStore((s) => s.setTab);
-	const issues = useResource(p.id + ":issues", () =>
-		gh ? api.listIssues(gh.owner, gh.repo) : Promise.resolve([]),
-	);
-	const prs = useResource(p.id + ":prs", () =>
-		gh ? api.listPrs(gh.owner, gh.repo) : Promise.resolve([]),
-	);
-	const primary = p.checkouts.find((c) => c.isPrimary);
-	const run = useResource<RunInfo | null>(
-		p.id + ":overview-run:" + primary?.branch,
-		() =>
-			gh && primary
-				? api.latestRunForBranch(gh.owner, gh.repo, primary.branch)
-				: Promise.resolve(null),
-	);
-	const readme = useResource<string | null>(p.id + ":readme", async () => {
-		const files = await api.readDir(p.localPath);
-		const name = files.find(
-			(f) => !f.isDir && f.name.toLowerCase() === "readme.md",
-		)?.name;
-		if (!name) return null;
-		const file = await api.readFilePreview(p.localPath + "/" + name);
-		return file.isBinary ? null : file.text;
-	});
-	return (
-		<>
-			<div className="page-heading">
-				<div>
-					<h2>{gh ? gh.owner + "/" + gh.repo : p.name}</h2>
-					<p className="muted path-text">{p.localPath}</p>
-				</div>
-				<IconButton
-					label="刷新概览"
-					icon={RefreshCw}
-					busy={issues.loading || prs.loading || run.loading || readme.loading}
-					onClick={() => {
-						issues.reload();
-						prs.reload();
-						run.reload();
-						readme.reload();
-					}}
-				/>
-			</div>
-			<div className="stat-row">
-				<button className="stat" onClick={() => setTab("Worktrees & Branches")}>
-					<b>{p.checkouts.length}</b>
-					<span>工作区</span>
-				</button>
-				<button
-					className="stat"
-					disabled={!gh}
-					onClick={() => setTab("Issues")}
-				>
-					<b>
-						{!gh || issues.error
-							? "—"
-							: issues.loading
-								? "…"
-								: issues.data?.filter((i) => i.state === "open").length}
-					</b>
-					<span>{issues.error ? "Issues 读取失败" : "待处理 Issues"}</span>
-				</button>
-				<button
-					className="stat"
-					disabled={!gh}
-					onClick={() => setTab("Pull Requests")}
-				>
-					<b>
-						{!gh || prs.error
-							? "—"
-							: prs.loading
-								? "…"
-								: prs.data?.filter((i) => i.state === "open").length}
-					</b>
-					<span>{prs.error ? "PR 读取失败" : "开放的 PR"}</span>
-				</button>
-				<button
-					className="stat"
-					disabled={!gh}
-					onClick={() => setTab("Actions")}
-				>
-					<CiBadge
-						status={
-							run.error ? "unknown" : run.loading ? null : ciStatus(run.data)
-						}
-					/>
-					<span>{run.loading ? "读取最近运行…" : "最近 Actions"}</span>
-				</button>
-			</div>
-			{(issues.error || prs.error || run.error) && (
-				<div className="inline-error" role="alert">
-					部分 GitHub 信息读取失败，显示的“—”不代表数量为零。可刷新概览重试。
-				</div>
-			)}
-			<div className="card next-actions">
-				<strong>继续项目工作</strong>
-				<p className="muted">
-					通过顶部“在…中打开”进入 Codex、Kimi
-					Code、编辑器或终端；选择工作树后使用对应目录。
-				</p>
-				<div className="ops">
-					<button
-						className="btn primary"
-						onClick={() => setTab("Worktrees & Branches")}
-					>
-						管理工作树
-					</button>
-					{gh && (
-						<button className="btn" onClick={() => setTab("Issues")}>
-							处理 Issue
-						</button>
-					)}
-					{gh && (
-						<ExternalLink
-							url={"https://github.com/" + gh.owner + "/" + gh.repo}
-						>
-							在 GitHub 打开 ↗
-						</ExternalLink>
-					)}
-				</div>
-			</div>
-			{readme.loading || readme.error ? (
-				<ResourceState
-					loading={readme.loading}
-					error={readme.error}
-					onRetry={readme.reload}
-				/>
-			) : readme.data ? (
-				<MarkdownView text={readme.data} baseDir={p.localPath} />
-			) : (
-				<p className="muted">
-					项目尚未提供 README.md，可通过文件面板浏览源码。
-				</p>
-			)}
-		</>
-	);
-}
 function Worktrees({ p }: { p: Project }) {
-	const { ci, setSel, setView, sel, projectsLoading, refreshProjects, toast } =
-		useStore();
+	const {
+		ci,
+		setSel,
+		setView,
+		setTab,
+		sel,
+		projectsLoading,
+		refreshProjects,
+		toast,
+	} = useStore();
 	const openDialog = useStore((s) => s.openDialog);
 	const currentCid = activeCheckout([p], sel)?.c.id;
 	const branches = useResource(p.id + ":branches", () =>
@@ -237,6 +117,7 @@ function Worktrees({ p }: { p: Project }) {
 	const [pruning, setPruning] = useState(false);
 	const enter = (cid: string) => {
 		setSel({ kind: "checkout", cid });
+		setTab("Overview");
 		setView("projects");
 	};
 	const refreshWithFetch = async () => {
@@ -358,10 +239,13 @@ function Worktrees({ p }: { p: Project }) {
 							{c.isLocked && <span className="priv">已锁定</span>}
 							<div className="path-text muted">{c.path}</div>
 							<div className="worktree-meta">
-								{abText(c.ahead, c.behind)}
+								{abText(c)}
 								<LinkBadge p={p} c={c} link={c.linkedWorkItem} />
 								{p.providerIdentity && (
-									<CiBadge status={ci[c.id]} branch={c.branch} />
+									<CiBadge
+										status={branchRun(ci, c)?.status}
+										branch={c.branch}
+									/>
 								)}
 							</div>
 						</div>
@@ -446,7 +330,7 @@ function Worktrees({ p }: { p: Project }) {
 											: ""}
 									</div>
 								</div>
-								{abText(b.ahead, b.behind)}
+								{!b.remote && abText(b)}
 								{!b.remote && checkout && b.behind > 0 && (
 									<button
 										className="btn sm"
@@ -619,7 +503,7 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 		(i) =>
 			(filter === "all" ||
 				(filter === "open" ? i.state === "open" : i.state !== "open")) &&
-			(i.title + " " + i.number).toLowerCase().includes(q.toLowerCase()),
+			matchesWorkItem(i.title, i.number, q),
 	);
 	return (
 		<>
@@ -726,6 +610,7 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 								c.linkedWorkItem.number === item.number,
 						);
 						const pr = kind === "pr" ? (item as PrInfo) : null;
+						const source = !co && pr ? prSourceCheckout(p, pr) : null;
 						return (
 							<article
 								id={"work-item-" + kind + "-" + item.number}
@@ -773,13 +658,25 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 												</span>
 											))
 										)}
-										{co && (
+										{(co || source) && (
 											<span className="badge b-primary">
-												工作树：{co.branch}
+												工作树：{(co ?? source)?.branch}
 											</span>
 										)}
 									</div>
 								</div>
+								{source && (
+									<button
+										className="btn sm"
+										disabled={busy !== null}
+										onClick={() => {
+											s.setSel({ kind: "checkout", cid: source.id });
+											s.setTab("Overview");
+										}}
+									>
+										进入工作树
+									</button>
+								)}
 								{(co || item.state === "open") && (
 									<button
 										className="btn sm"
@@ -788,7 +685,7 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 											setError("");
 											if (co) {
 												s.setSel({ kind: "checkout", cid: co.id });
-												s.setTab("Worktrees & Branches");
+												s.setTab("Overview");
 												return;
 											}
 											setBusy(item.number);
@@ -803,7 +700,7 @@ function WorkItems({ p, kind }: { p: Project; kind: "issue" | "pr" }) {
 														: await api.spawnPrWorktree(p.id, item.number);
 												await s.refreshProjects();
 												s.setSel({ kind: "checkout", cid: created.id });
-												s.setTab("Worktrees & Branches");
+												s.setTab("Overview");
 												s.setView("projects");
 												s.toast("已创建并打开工作树 " + created.branch);
 											} catch (e) {

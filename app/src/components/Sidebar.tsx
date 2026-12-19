@@ -1,15 +1,30 @@
 import {
-	ChevronsDownUp,
-	ChevronsUpDown,
+	ChevronRight,
+	CircleCheck,
+	Download,
+	Ellipsis,
+	FolderPlus,
+	GitBranch,
+	ListFilter,
+	LockKeyhole,
+	PanelLeftClose,
+	Plus,
 	RefreshCw,
 	Search,
+	Settings,
 } from "lucide-react";
 import { useState } from "react";
+import appIcon from "../../src-tauri/icons/64x64.png";
 import * as api from "../api";
-import { selectionProject } from "../navigation";
+import { activeCheckout, branchRun, selectionProject } from "../navigation";
 import { useStore } from "../store";
 import type { CheckoutInfo, Project } from "../types";
-import { addLocalFolder, LinkBadge } from "./CheckoutActions";
+import {
+	addLocalFolder,
+	LinkBadge,
+	newWorktree,
+	RunIcon,
+} from "./CheckoutActions";
 import IconButton from "./IconButton";
 import { ResourceState } from "./ResourceState";
 import { Button } from "./ui/button";
@@ -20,14 +35,13 @@ import {
 	DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
 import { Input } from "./ui/input";
-import { Select } from "./ui/select";
 
 // 私有项目在名称右侧显示的 tag；与 MyGitHub 仓库列表一样复用 .priv 样式。
 // 返回纯数据而非 JSX：node 测试无法整体加载含 JSX 的本文件，只能提取此函数求值
 export const privateTag = (p: Pick<Project, "isPrivate">) =>
 	p.isPrivate ? { className: "priv", label: "私有" } : null;
 
-export default function Sidebar() {
+export default function Sidebar({ onSettings }: { onSettings: () => void }) {
 	const s = useStore();
 	const [query, setQuery] = useState("");
 	const active = selectionProject(s.projects, s.sel);
@@ -58,52 +72,75 @@ export default function Sidebar() {
 			kind: "confirm",
 			title: "移除项目 " + p.name + "？",
 			message:
-				p.localPath +
-				"\n“仅移除”会保留本地文件。删除文件会将项目目录移入回收站。",
-			okText: "移除并删除文件",
-			secondaryText: "仅移除，保留文件",
-			danger: true,
+				p.localPath + "\n仅从 GitGrove 列表移除，保留所有本地文件和工作树。",
+			okText: "仅移除，保留文件",
+			secondaryText: "检查回收范围…",
 			onSubmit: async () => {
-				await api.removeProject(p.id, true);
-				await s.refreshProjects();
-				s.toast("项目已移除，文件已入回收站");
-			},
-			onSecondary: async () => {
-				await api.removeProject(p.id, false);
+				await api.removeProject(p.id);
 				await s.refreshProjects();
 				s.toast("项目已移除，本地文件保留");
 			},
+			onSecondary: async () => {
+				const preview = await api.projectRemovalPreview(p.id);
+				s.openDialog({
+					kind: "confirm",
+					title: "将整个主工作区移入回收站？",
+					message: [
+						preview.path,
+						"将移除此目录及其中的所有文件（含 .git 和忽略文件）。不会移除其他目录。",
+						preview.localCommits
+							? `有 ${preview.localCommits} 个提交未在本地记录的远端分支中找到。`
+							: "",
+						preview.ignoredEntries
+							? `包含 ${preview.ignoredEntries} 项 Git 忽略的文件或目录。`
+							: "",
+					]
+						.filter(Boolean)
+						.join("\n"),
+					danger: true,
+					okText: "移入回收站",
+					onSubmit: async () => {
+						await api.removeProject(p.id, preview);
+						await s.refreshProjects();
+						s.toast("项目已移除，主工作区已入回收站");
+					},
+				});
+			},
 		});
-	const checkout = (p: Project, c: CheckoutInfo, showProject = false) => (
-		<div
-			className={
-				"checkout-row" +
-				((s.sel?.kind === "checkout" && s.sel.cid === c.id) ||
-				(s.sel?.kind === "file" && s.sel.co === c.id)
-					? " selected"
-					: "")
-			}
-			key={c.id}
-		>
-			<button
-				className="checkout-select"
-				title={c.path}
-				onClick={() => selectCheckout(c)}
+	const current = activeCheckout(s.projects, s.sel)?.c;
+	const checkout = (p: Project, c: CheckoutInfo, showProject = false) => {
+		const selected = s.view === "projects" && current?.id === c.id;
+		const status =
+			s.auth?.loggedIn && p.providerIdentity
+				? branchRun(s.ci, c)?.status
+				: undefined;
+		return (
+			<div
+				className={"checkout-row" + (selected ? " selected" : "")}
+				key={c.id}
 			>
-				<span className="checkout-name">
-					{showProject && <span className="muted">{p.name} / </span>}
-					{c.branch}
-				</span>
-				<span className="checkout-meta">
-					{c.isPrimary ? "主工作区" : "工作树"}
-					{c.isLocked ? " · 已锁定" : ""}
-				</span>
-			</button>
-			<div className="checkout-badges">
-				<LinkBadge p={p} c={c} link={c.linkedWorkItem} />
+				<button
+					className="checkout-select"
+					title={c.path}
+					aria-current={selected ? "true" : undefined}
+					onClick={() => selectCheckout(c)}
+				>
+					<GitBranch size={16} aria-hidden />
+					<span className="checkout-name">
+						{showProject && <span className="muted">{p.name} / </span>}
+						{c.branch}
+						{c.isPrimary && <span className="checkout-meta">主工作区</span>}
+					</span>
+					{c.isLocked ? (
+						<LockKeyhole size={15} aria-label="已锁定" />
+					) : (
+						status && status !== "none" && <RunIcon status={status} />
+					)}
+				</button>
+				{c.linkedWorkItem && <LinkBadge p={p} c={c} link={c.linkedWorkItem} />}
 			</div>
-		</div>
-	);
+		);
+	};
 	const lanes: Record<string, { p: Project; c: CheckoutInfo }[]> = {};
 	for (const p of projects)
 		for (const c of p.checkouts) {
@@ -118,16 +155,13 @@ export default function Sidebar() {
 	return (
 		<aside id="project-sidebar" className="sidebar" aria-label="项目导航">
 			<div className="sidebar-heading">
-				<strong>工作区</strong>
-				<div className="ops">
-					<IconButton
-						label="刷新项目"
-						icon={RefreshCw}
-						busy={s.projectsLoading}
-						disabled={s.projectsLoading}
-						onClick={() => s.refreshProjects()}
-					/>
-				</div>
+				<img src={appIcon} width={32} height={32} alt="" />
+				<strong>GitGrove</strong>
+				<IconButton
+					label="收起项目面板"
+					icon={PanelLeftClose}
+					onClick={() => s.setLayout({ sidebarOpen: false })}
+				/>
 			</div>
 			<nav className="side-nav" aria-label="全局导航">
 				<button
@@ -145,8 +179,10 @@ export default function Sidebar() {
 					GitHub 仓库
 				</button>
 			</nav>
-			<div className="sidebar-search">
+			<div className="sidebar-search panel-search">
+				<Search size={16} aria-hidden />
 				<Input
+					type="search"
 					id="sidebar-project-search"
 					aria-label="搜索本地项目或分支"
 					placeholder="搜索项目或分支"
@@ -155,30 +191,45 @@ export default function Sidebar() {
 				/>
 			</div>
 			<div className="group-by">
-				<span>分组</span>
+				<span>{s.groupBy === "repo" ? "工作区" : "任务关联"}</span>
 				<div className="group-by-ops">
+					<DropdownMenu>
+						<DropdownMenuTrigger
+							className="icon-button"
+							aria-label="分组和展开方式"
+						>
+							<ListFilter size={17} aria-hidden />
+						</DropdownMenuTrigger>
+						<DropdownMenuContent>
+							{(["repo", "status"] as const).map((group) => (
+								<DropdownMenuItem
+									key={group}
+									onSelect={() => s.setGroupBy(group)}
+								>
+									{s.groupBy === group && <CircleCheck size={14} aria-hidden />}
+									{group === "repo" ? "按项目" : "按任务关联"}
+								</DropdownMenuItem>
+							))}
+							{s.groupBy === "repo" && (
+								<DropdownMenuItem
+									disabled={!!q}
+									onSelect={() => s.setAllExpanded(!allExpanded)}
+								>
+									{allExpanded ? "全部收起" : "全部展开"}
+								</DropdownMenuItem>
+							)}
+						</DropdownMenuContent>
+					</DropdownMenu>
 					<IconButton
-						label={allExpanded ? "全部收起" : "全部展开"}
-						icon={allExpanded ? ChevronsDownUp : ChevronsUpDown}
-						aria-expanded={allExpanded}
-						disabled={q !== ""}
-						onClick={() => s.setAllExpanded(!allExpanded)}
+						label="刷新项目"
+						icon={RefreshCw}
+						busy={s.projectsLoading}
+						onClick={() => s.refreshProjects()}
 					/>
 					<IconButton
-						label="搜索项目或分支"
-						icon={Search}
-						onClick={() =>
-							document.getElementById("sidebar-project-search")?.focus()
-						}
-					/>
-					<Select
-						aria-label="分组方式"
-						value={s.groupBy}
-						onValueChange={(v) => s.setGroupBy(v as "repo" | "status")}
-						options={[
-							{ value: "repo", label: "按项目" },
-							{ value: "status", label: "按任务关联" },
-						]}
+						label={active ? "新建工作树" : "添加本地项目"}
+						icon={Plus}
+						onClick={() => (active ? newWorktree(active) : addLocalFolder())}
 					/>
 				</div>
 			</div>
@@ -214,33 +265,28 @@ export default function Sidebar() {
 										}
 									>
 										<button
-											className="project-select"
-											title={p.localPath}
+											className="project-toggle"
 											aria-label={
 												(isExpanded(p.id) ? "收起 " : "展开 ") + p.name
 											}
 											aria-expanded={isExpanded(p.id)}
+											disabled={!!q}
+											onClick={() => s.toggleProject(p.id)}
+										>
+											<ChevronRight
+												className="project-chevron"
+												size={16}
+												aria-hidden
+											/>
+										</button>
+										<button
+											className="project-select"
+											title={p.localPath}
 											onClick={() => {
-												// 搜索中展开是视图层强制的，翻转持久化状态不可见且会
-												// 在清空搜索后意外改变展开状态，这里只打开不切换
-												if (!q) s.toggleProject(p.id);
+												if (!q && !isExpanded(p.id)) s.toggleProject(p.id);
 												s.openProject(p.id);
 											}}
 										>
-											<svg
-												className="project-chevron"
-												width="16"
-												height="16"
-												viewBox="0 0 16 16"
-												fill="none"
-												stroke="currentColor"
-												strokeWidth="1.5"
-												strokeLinecap="round"
-												strokeLinejoin="round"
-												aria-hidden="true"
-											>
-												<path d="m6 4 4 4-4 4" />
-											</svg>
 											<span className="dot" style={{ background: p.color }} />
 											<span className="project-name">{p.name}</span>
 											{tag && (
@@ -253,7 +299,7 @@ export default function Sidebar() {
 												className="project-menu-trigger"
 												aria-label={"项目操作：" + p.name}
 											>
-												⋯
+												<Ellipsis size={15} aria-hidden />
 											</DropdownMenuTrigger>
 											<DropdownMenuContent>
 												<DropdownMenuItem onSelect={() => remove(p)}>
@@ -276,8 +322,18 @@ export default function Sidebar() {
 						))}
 			</div>
 			<div className="side-foot">
-				<Button onClick={addLocalFolder}>添加本地项目</Button>
-				<Button onClick={() => s.setView("github")}>克隆仓库</Button>
+				<Button onClick={addLocalFolder}>
+					<FolderPlus size={17} aria-hidden />
+					添加本地项目
+				</Button>
+				<Button onClick={() => s.setView("github")}>
+					<Download size={17} aria-hidden />
+					克隆仓库
+				</Button>
+				<button className="sidebar-settings" onClick={onSettings}>
+					<Settings size={17} aria-hidden />
+					设置
+				</button>
 			</div>
 		</aside>
 	);

@@ -55,8 +55,21 @@ pub fn read_file_preview(path: String) -> Result<FilePreview, String> {
 }
 
 #[tauri::command]
-pub fn checkout_status(path: String) -> Result<git::StatusMap, String> {
-    git::status_porcelain(Path::new(&path))
+pub async fn checkout_status(path: String) -> Result<git::StatusMap, String> {
+    tokio::task::spawn_blocking(move || git::status_porcelain(Path::new(&path)))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn checkout_commits(path: String, offset: u32, limit: u32) -> Result<Vec<git::CommitInfo>, String> {
+    tokio::task::spawn_blocking(move || git::commits(Path::new(&path), offset, limit))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn search_checkout_files(path: String, query: String) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || git::search_files(Path::new(&path), &query))
+        .await.map_err(|e| e.to_string())?
 }
 
 // Markdown 预览里的相对路径图片走 asset protocol 加载，按目录收紧作用域

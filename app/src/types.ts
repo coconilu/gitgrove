@@ -7,15 +7,32 @@ export interface LinkedWorkItem {
 	url: string;
 }
 
-export interface CheckoutInfo {
+export interface Tracking {
+	upstream: "tracked" | "noUpstream" | "gone" | "detached" | "unknown";
+	ahead: number;
+	behind: number;
+}
+
+export interface CheckoutInfo extends Tracking {
 	id: string; // `${projectId}::${path}`
 	path: string;
 	branch: string;
 	isPrimary: boolean;
 	isLocked: boolean;
 	linkedWorkItem: LinkedWorkItem | null;
-	ahead: number;
-	behind: number;
+}
+
+export interface CommitInfo {
+	sha: string;
+	subject: string;
+	timestamp: number;
+}
+
+export interface ProjectOverview {
+	issues: number;
+	prs: number;
+	branchPr: number | null;
+	linked: { title: string; closed: boolean; merged?: boolean } | null;
 }
 
 export interface ProviderIdentity {
@@ -177,16 +194,15 @@ export interface PrInfo {
 	draft: boolean;
 	user: string;
 	headRef: string;
+	headRepo: string | null;
 	url: string;
 	createdAt: string;
 	body: string | null;
 }
 
-export interface BranchInfo {
+export interface BranchInfo extends Tracking {
 	name: string;
 	remote: boolean;
-	ahead: number;
-	behind: number;
 	lastCommitTs: number; // unix seconds
 	sha: string;
 	subject: string;
@@ -255,6 +271,13 @@ export type CiStatus =
 	| "cancelled"
 	| "skipped"
 	| null;
+
+export interface BranchRun {
+	branch: string;
+	status: CiStatus;
+	run: RunInfo | null;
+	error?: string;
+}
 
 export type Selection =
 	| { kind: "project"; pid: string }

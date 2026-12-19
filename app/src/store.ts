@@ -10,8 +10,8 @@ import {
 } from "./navigation";
 import type {
 	AuthState,
+	BranchRun,
 	CheckoutInfo,
-	CiStatus,
 	Project,
 	RepoInfo,
 	Selection,
@@ -55,11 +55,12 @@ type Layout = {
 	groupBy: "repo" | "status";
 	prFilter: "open" | "closed" | "all";
 };
+const initialWidth = typeof window === "undefined" ? 1280 : window.innerWidth;
 const defaultLayout: Layout = {
 	sidebarOpen: true,
-	filesOpen: false,
-	sidebarWidth: 248,
-	filesWidth: 280,
+	filesOpen: true,
+	sidebarWidth: Math.round(Math.min(320, Math.max(240, initialWidth * 0.194))),
+	filesWidth: Math.round(Math.min(360, Math.max(260, initialWidth * 0.215))),
 	expandedProjects: [],
 	groupBy: "repo",
 	prFilter: "open",
@@ -93,13 +94,16 @@ function readLayout(): Layout {
 		return {
 			sidebarOpen:
 				typeof value.sidebarOpen === "boolean" ? value.sidebarOpen : true,
-			filesOpen: typeof value.filesOpen === "boolean" ? value.filesOpen : false,
+			filesOpen:
+				typeof value.filesOpen === "boolean"
+					? value.filesOpen
+					: defaultLayout.filesOpen,
 			sidebarWidth: Number.isFinite(value.sidebarWidth)
 				? Math.min(340, Math.max(200, value.sidebarWidth))
-				: 248,
+				: defaultLayout.sidebarWidth,
 			filesWidth: Number.isFinite(value.filesWidth)
 				? Math.min(420, Math.max(240, value.filesWidth))
-				: 280,
+				: defaultLayout.filesWidth,
 			expandedProjects: readExpandedProjects(value.expandedProjects),
 			groupBy: value.groupBy === "status" ? "status" : "repo",
 			prFilter: readPrFilter(value.prFilter),
@@ -124,12 +128,17 @@ interface AppState {
 	myRepos: RepoInfo[] | null;
 	reposLoading: boolean;
 	reposError: string;
-	ci: Record<string, CiStatus>;
+	ci: Record<string, BranchRun>;
+	filesView: "all" | "changes";
+	compact: boolean;
+	filesOverlay: boolean;
+	hideFiles: () => void;
+	showFiles: (view: "all" | "changes") => void;
 	statusMaps: Record<string, StatusMap>;
 	statusErrors: Record<string, string>;
 	cloneProgress: string | null;
 	toastMsg: string;
-	dialog: DialogState | null;
+	dialog: (DialogState & { instanceId: number }) | null;
 	workItemFocus: { pid: string; number: number; type: "issue" | "pr" } | null;
 	init: () => Promise<void>;
 	reloadAuth: () => Promise<void>;
@@ -153,8 +162,11 @@ interface AppState {
 	closeDialog: () => void;
 }
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let dialogInstance = 0;
 let projectsRequest = 0;
 let reposRequest = 0;
+const ciRequests = new Map<string, number>();
+const statusRequests = new Map<string, number>();
 const initialLayout = readLayout();
 export const useStore = create<AppState>((set, get) => ({
 	auth: null,
@@ -175,6 +187,18 @@ export const useStore = create<AppState>((set, get) => ({
 	reposLoading: false,
 	reposError: "",
 	ci: {},
+	filesView: "all",
+	compact: initialWidth <= 1180,
+	filesOverlay: false,
+	hideFiles: () => {
+		if (get().compact) set({ filesOverlay: false });
+		else get().setLayout({ filesOpen: false });
+	},
+	showFiles: (filesView) => {
+		set({ filesView, filesOverlay: get().compact });
+		if (!get().compact && !get().layout.filesOpen)
+			get().setLayout({ filesOpen: true });
+	},
 	statusMaps: {},
 	statusErrors: {},
 	cloneProgress: null,
@@ -242,40 +266,67 @@ export const useStore = create<AppState>((set, get) => ({
 	},
 	refreshCi: async (p) => {
 		const gh = p.providerIdentity;
-		if (!gh || !get().auth?.loggedIn) return;
+		const auth = get().auth;
+		if (!gh || !auth?.loggedIn) return;
+		const request = (ciRequests.get(p.id) ?? 0) + 1;
+		ciRequests.set(p.id, request);
+		const current = () =>
+			ciRequests.get(p.id) === request &&
+			get().auth === auth &&
+			get().projects.includes(p);
 		// 小批并行，避免串行瀑布，也不同时请求所有仓库。
-		for (let i = 0; i < p.checkouts.length; i += 4)
+		for (let i = 0; i < p.checkouts.length && current(); i += 4)
 			await Promise.all(
 				p.checkouts.slice(i, i + 4).map(async (co) => {
+					const branch = co.branch;
+					if (!branch || co.upstream === "detached") return;
+					let entry: BranchRun;
 					try {
-						const run = await api.latestRunForBranch(
-							gh.owner,
-							gh.repo,
-							co.branch,
-						);
-						set((s) => ({ ci: { ...s.ci, [co.id]: ciStatus(run) } }));
-					} catch {
-						set((s) => ({ ci: { ...s.ci, [co.id]: "unknown" } }));
+						const run = await api.latestRunForBranch(gh.owner, gh.repo, branch);
+						if (run && run.branch !== branch)
+							throw new Error("运行记录与当前分支不匹配");
+						entry = { branch, run, status: ciStatus(run) };
+					} catch (error) {
+						entry = {
+							branch,
+							run: null,
+							status: "unknown",
+							error: String(error),
+						};
 					}
+					if (current()) set((s) => ({ ci: { ...s.ci, [co.id]: entry } }));
 				}),
 			);
 	},
 	refreshStatusMap: async (co) => {
+		const request = (statusRequests.get(co.id) ?? 0) + 1;
+		statusRequests.set(co.id, request);
 		try {
 			const map = await api.checkoutStatus(co.path);
+			if (request !== statusRequests.get(co.id)) return;
 			set((s) => ({
 				statusMaps: { ...s.statusMaps, [co.id]: map },
 				statusErrors: { ...s.statusErrors, [co.id]: "" },
 			}));
 		} catch (error) {
+			if (request !== statusRequests.get(co.id)) return;
 			set((s) => ({
 				statusErrors: { ...s.statusErrors, [co.id]: String(error) },
 			}));
 		}
 	},
-	setView: (view) => set({ view }),
-	setSel: (sel) =>
-		set((s) => ({ ...navigate(s.projects, s, sel), workItemFocus: null })),
+	setView: (view) => set({ view, filesOverlay: false }),
+	setSel: (sel) => {
+		set((s) => ({
+			...navigate(s.projects, s, sel),
+			workItemFocus: null,
+			filesOverlay: false,
+		}));
+		if (sel?.kind === "checkout") {
+			const p = selectionProject(get().projects, sel);
+			if (p && !get().expanded[p.id]) get().toggleProject(p.id);
+		}
+	},
 	openProject: (pid) =>
 		set((s) => {
 			const current = selectionProject(s.projects, s.sel);
@@ -340,7 +391,8 @@ export const useStore = create<AppState>((set, get) => ({
 		if (toastTimer) clearTimeout(toastTimer);
 		toastTimer = setTimeout(() => set({ toastMsg: "" }), 5000);
 	},
-	openDialog: (dialog) => set({ dialog }),
+	openDialog: (dialog) =>
+		set({ dialog: { ...dialog, instanceId: ++dialogInstance } }),
 	closeDialog: () => set({ dialog: null }),
 }));
 

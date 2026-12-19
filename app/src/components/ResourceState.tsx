@@ -11,7 +11,7 @@ function initialSwr<T>(key: string, cache: boolean): SwrState<T> {
 export function useResource<T>(
 	key: string,
 	load: () => Promise<T>,
-	opts?: { cache?: boolean },
+	opts?: { cache?: boolean; refreshKey?: unknown },
 ) {
 	const useCache = opts?.cache === true;
 	const loader = useRef(load);
@@ -29,7 +29,7 @@ export function useResource<T>(
 			load: () => loader.current(),
 			emit: (next) => setState({ key, ...next }),
 		});
-	}, [key, revision, useCache]);
+	}, [key, revision, useCache, opts?.refreshKey]);
 	return {
 		...(state.key === key ? state : { key, ...initialSwr<T>(key, useCache) }),
 		reload: () => setRevision((n) => n + 1),

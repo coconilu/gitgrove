@@ -1,11 +1,12 @@
-import { RefreshCw, X } from "lucide-react";
+import { ChevronRight, PanelRightClose, RefreshCw, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { fileIconUrl, folderIconUrl } from "../fileIcons";
 import { activeCheckout, useStore } from "../store";
 import type { DirEntry } from "../types";
 import IconButton from "./IconButton";
-import { ResourceState } from "./ResourceState";
+import { ResourceState, useResource } from "./ResourceState";
+import { Input } from "./ui/input";
 
 type Menu = {
 	x: number;
@@ -19,9 +20,12 @@ export default function FileTreePanel() {
 		projects,
 		sel,
 		setSel,
-		setLayout,
+		hideFiles,
+		filesOverlay,
 		statusMaps,
 		statusErrors,
+		filesView,
+		showFiles,
 		refreshStatusMap,
 		toast,
 	} = useStore();
@@ -35,8 +39,36 @@ export default function FileTreePanel() {
 	const [errors, setErrors] = useState<Record<string, string>>({});
 	const [loading, setLoading] = useState(true);
 	const [revision, setRevision] = useState(0);
+	const [query, setQuery] = useState("");
+	const q = query.trim().toLowerCase().replaceAll("\\", "/");
+	const [search, setSearch] = useState("");
+	const changesOnly = filesView === "changes";
+	// 点击概览中的改动数应看到完整清单，不沿用文件树搜索条件。
+	useEffect(() => {
+		if (changesOnly) setQuery("");
+	}, [changesOnly]);
+	useEffect(() => {
+		const timer = setTimeout(() => setSearch(q), 180);
+		return () => clearTimeout(timer);
+	}, [q]);
+	const matches = useResource(
+		JSON.stringify(["files", cid, search, changesOnly, revision]),
+		() =>
+			search && !changesOnly
+				? api.searchCheckoutFiles(path, search)
+				: Promise.resolve([]),
+	);
 	const [menu, setMenu] = useState<Menu | null>(null);
 	const menuRef = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		if (!filesOverlay) return;
+		const onEscape = (event: KeyboardEvent) => {
+			if (event.key === "Escape" && !menu && !event.defaultPrevented)
+				hideFiles();
+		};
+		window.addEventListener("keydown", onEscape);
+		return () => window.removeEventListener("keydown", onEscape);
+	}, [filesOverlay, menu, hideFiles]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: revision 用于手动刷新目录
 	useEffect(() => {
 		let active = true;
@@ -92,7 +124,13 @@ export default function FileTreePanel() {
 		return () => document.removeEventListener("pointerdown", close);
 	}, [menu]);
 	if (!hit) return null;
-	const smap = statusMaps[cid];
+	const smap = statusErrors[cid] ? undefined : statusMaps[cid];
+	const flat = changesOnly || q !== "";
+	const paths = changesOnly
+		? (smap?.changes ?? [])
+				.map((change) => change.path)
+				.filter((name) => name.toLowerCase().includes(q))
+		: (matches.data ?? []).slice(0, 200);
 	const persist = (next: Set<string>) => {
 		setExpanded(next);
 		try {
@@ -142,7 +180,7 @@ export default function FileTreePanel() {
 		});
 	};
 	const rows = (base: string, depth: number): React.ReactNode => {
-		if (errors[base])
+		if (!flat && errors[base])
 			return (
 				<div className="folder-error" role="alert">
 					{errors[base]}
@@ -151,16 +189,24 @@ export default function FileTreePanel() {
 					</button>
 				</div>
 			);
-		if (!nodes[base])
+		if (!flat && !nodes[base])
 			return (
 				<div className="hint" role="status">
 					读取目录…
 				</div>
 			);
-		const list = nodes[base].filter((f) => f.name !== ".git");
-		if (!list.length) return <div className="hint">空目录</div>;
+		const list = flat
+			? paths.map((name) => ({ name, isDir: false }))
+			: nodes[base].filter((f) => f.name !== ".git");
+		if (!list.length)
+			return (
+				<div className="hint" role="status">
+					{q ? "没有匹配的文件" : changesOnly ? "没有未提交改动" : "空目录"}
+				</div>
+			);
 		return list.map((f) => {
 			const rel = base ? base + "/" + f.name : f.name;
+			const name = flat ? (rel.split("/").pop() ?? rel) : f.name;
 			const abs = path + "/" + rel;
 			const key = cid + "/" + rel;
 			const ignored = smap?.ignored.some(
@@ -178,10 +224,12 @@ export default function FileTreePanel() {
 						className={
 							"row file" +
 							(selected ? " sel" : "") +
+							(code ? " changed" : "") +
 							(ignored ? " ignored" : "")
 						}
-						style={{ paddingLeft: 8 + depth * 16 }}
-						title={rel}
+						style={{ paddingLeft: 6 + depth * 17 }}
+						title={code === "D" ? rel + "（已删除）" : rel}
+						disabled={code === "D"}
 						onClick={() =>
 							f.isDir ? toggle(rel) : setSel({ kind: "file", key, co: cid })
 						}
@@ -230,15 +278,22 @@ export default function FileTreePanel() {
 						}}
 					>
 						<span className="twisty" aria-hidden="true">
-							{f.isDir ? (open ? "⌄" : "›") : ""}
+							{f.isDir && (
+								<ChevronRight className={open ? "open" : ""} size={14} />
+							)}
 						</span>
 						<img
 							className="ficon"
-							src={f.isDir ? folderIconUrl(f.name, open) : fileIconUrl(f.name)}
+							src={f.isDir ? folderIconUrl(name, open) : fileIconUrl(name)}
 							alt=""
 							draggable={false}
 						/>
-						<span className="fname">{f.name}</span>
+						<span className="fname">
+							{name}
+							{flat && name !== rel && (
+								<small>{rel.slice(0, -name.length - 1)}</small>
+							)}
+						</span>
 						{code && (
 							<span className={"gs " + code} title={"Git 状态 " + code}>
 								{code}
@@ -278,12 +333,29 @@ export default function FileTreePanel() {
 					/>
 					<IconButton
 						label="关闭文件面板"
-						icon={X}
-						onClick={() => setLayout({ filesOpen: false })}
+						icon={PanelRightClose}
+						onClick={hideFiles}
 					/>
 				</div>
 			</div>
-			<div className="file-root path-text">{path}</div>
+			<div className="file-search panel-search">
+				<Search size={16} aria-hidden />
+				<Input
+					type="search"
+					aria-label="搜索文件"
+					placeholder="搜索文件"
+					value={query}
+					onChange={(e) => setQuery(e.target.value)}
+				/>
+			</div>
+			<div className="file-views">
+				<button aria-pressed={!changesOnly} onClick={() => showFiles("all")}>
+					全部文件
+				</button>
+				<button aria-pressed={changesOnly} onClick={() => showFiles("changes")}>
+					改动 <span className="count-pill">{smap?.changes.length ?? "—"}</span>
+				</button>
+			</div>
 			{statusErrors[cid] && (
 				<div className="folder-error" role="alert">
 					文件 Git 状态读取失败
@@ -293,7 +365,19 @@ export default function FileTreePanel() {
 				</div>
 			)}
 			<div className="ctx-tree">
-				{loading || errors[""] ? (
+				{changesOnly && !smap ? (
+					statusErrors[cid] ? null : (
+						<ResourceState loading />
+					)
+				) : !changesOnly &&
+					q &&
+					(search !== q || matches.loading || matches.error) ? (
+					<ResourceState
+						loading={search !== q || matches.loading}
+						error={matches.error}
+						onRetry={matches.reload}
+					/>
+				) : !flat && (loading || errors[""]) ? (
 					<ResourceState
 						loading={loading}
 						error={errors[""]}
@@ -305,7 +389,11 @@ export default function FileTreePanel() {
 					</div>
 				)}
 			</div>
-			<div className="file-panel-foot">单击预览 · 双击用编辑器打开</div>
+			{!changesOnly && q && (matches.data?.length ?? 0) > 200 && (
+				<div className="file-panel-foot">
+					仅显示前 200 个结果，请缩小搜索范围。
+				</div>
+			)}
 			{menu && (
 				<div
 					ref={menuRef}

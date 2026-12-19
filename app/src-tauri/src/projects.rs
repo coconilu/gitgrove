@@ -11,6 +11,11 @@ use crate::github;
 use crate::store::{self, LinkedWorkItem, ProviderIdentity, StoredCheckout, StoredProject};
 use crate::AppState;
 
+mod removal;
+#[cfg(test)]
+mod tests;
+use removal::RemovalPreview;
+
 /// 项目无 GitHub 身份时的统一错误（前端据此降级为空状态）
 pub const ERR_NO_GITHUB: &str = "NO_GITHUB_REPO: 该项目未关联 GitHub 仓库（仅支持 github.com 远程）";
 
@@ -45,8 +50,8 @@ pub struct CheckoutInfo {
     pub is_primary: bool,
     pub is_locked: bool,
     pub linked_work_item: Option<LinkedWorkItem>,
-    pub ahead: u32,
-    pub behind: u32,
+    #[serde(flatten)]
+    pub tracking: git::Tracking,
 }
 
 #[derive(Serialize, Clone)]
@@ -83,10 +88,11 @@ fn build_project(sp: &StoredProject) -> Project {
         if let Ok(wts) = git::worktree_list(&main) {
             let checked_out: Vec<String> = wts.iter().filter_map(|w| w.branch.clone()).collect();
             let tracks = git::branch_tracks(&main, &checked_out);
-            for wt in wts {
+            for (index, wt) in wts.into_iter().enumerate() {
                 let wpath = wt.path.to_string_lossy().to_string();
                 let wkey = store::normalize_path_key(&wpath);
-                let is_primary = wkey == main_key;
+                // Git 固定将主工作区列在第一位。历史注册记录可能指向子目录或附属工作树。
+                let is_primary = index == 0;
                 if !is_primary
                     && sp
                         .hidden_worktrees
@@ -95,18 +101,20 @@ fn build_project(sp: &StoredProject) -> Project {
                 {
                     continue;
                 }
-                let (branch, (ahead, behind)) = match wt.branch {
+                let (branch, tracking) = match wt.branch {
                     Some(b) => {
-                        let ab = tracks.get(&b).copied().unwrap_or((0, 0));
+                        let ab = tracks.get(&b).copied().unwrap_or_default();
                         (b, ab)
                     }
-                    None => ("(detached)".into(), git::ahead_behind(&wt.path)),
+                    None => ("(detached)".into(), git::Tracking {
+                        upstream: git::Upstream::Detached, ..Default::default()
+                    }),
                 };
                 let meta = sp
                     .checkouts
                     .iter()
                     .find(|c| store::normalize_path_key(&c.path) == wkey);
-                let stored_path = if is_primary {
+                let stored_path = if is_primary && wkey == main_key {
                     sp.local_path.clone()
                 } else {
                     meta.map(|m| m.path.clone()).unwrap_or(wpath)
@@ -118,13 +126,11 @@ fn build_project(sp: &StoredProject) -> Project {
                     is_primary,
                     is_locked: wt.locked,
                     linked_work_item: meta.and_then(|m| m.linked_work_item.clone()),
-                    ahead,
-                    behind,
+                    tracking,
                 });
             }
         } else {
             // 目录在但不是 git 仓库 / git 出错：至少给出主 clone
-            let (ahead, behind) = git::ahead_behind(&main);
             checkouts.push(CheckoutInfo {
                 id: format!("{}::{}", sp.id, sp.local_path),
                 path: sp.local_path.clone(),
@@ -132,8 +138,7 @@ fn build_project(sp: &StoredProject) -> Project {
                 is_primary: true,
                 is_locked: false,
                 linked_work_item: None,
-                ahead,
-                behind,
+                tracking: git::Tracking::default(),
             });
         }
     }
@@ -318,6 +323,7 @@ pub async fn add_existing_project(state: State<'_, AppState>, path: String) -> R
     if !is_git {
         return Err("该目录不是 git 仓库，无法注册".into());
     }
+    removal::verified_worktrees(&p)?;
     let identity = git::remote_owner_repo(&p).map(|(owner, repo)| ProviderIdentity {
         provider: "github".into(),
         owner,
@@ -327,7 +333,15 @@ pub async fn add_existing_project(state: State<'_, AppState>, path: String) -> R
 }
 
 #[tauri::command]
-pub async fn remove_project(project_id: String, delete_files: bool) -> Result<(), String> {
+pub async fn project_removal_preview(project_id: String) -> Result<RemovalPreview, String> {
+    tokio::task::spawn_blocking(move || {
+        let st = store::load();
+        removal::preview(Path::new(&find_project(&st, &project_id)?.local_path))
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn remove_project(project_id: String, delete_files: bool, preview: Option<RemovalPreview>) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let sp = {
             let st = store::load();
@@ -335,29 +349,10 @@ pub async fn remove_project(project_id: String, delete_files: bool) -> Result<()
         };
         if delete_files {
             let main = PathBuf::from(&sp.local_path);
-            let main_key = store::normalize_path_key(&sp.local_path);
-            if let Ok(wts) = git::worktree_list(&main) {
-                for wt in wts {
-                    let wkey = store::normalize_path_key(&wt.path.to_string_lossy());
-                    if wkey != main_key && wt.path.exists() {
-                        trash::delete(&wt.path).map_err(|e| format!("回收 worktree 失败: {e}"))?;
-                    }
-                }
+            if preview.as_ref() != Some(&removal::preview(&main)?) {
+                return Err("目录或本地内容已变化，请重新检查回收范围".into());
             }
-            if main.exists() {
-                trash::delete(&main).map_err(|e| format!("回收目录失败: {e}"))?;
-            }
-            // 清理 .worktrees 兄弟目录（若已空），命名与 git::worktree_dir 一致（目录名）
-            let base = main
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "repo".into());
-            let sib = main.parent().map(|p| p.join(format!("{base}.worktrees")));
-            if let Some(s) = sib {
-                if s.exists() && s.read_dir().map(|mut d| d.next().is_none()).unwrap_or(false) {
-                    let _ = std::fs::remove_dir(&s);
-                }
-            }
+            trash::delete(&main).map_err(|e| format!("回收目录失败: {e}"))?;
         }
         store::update(|st| {
             st.projects.retain(|p| p.id != project_id);
@@ -379,14 +374,6 @@ pub async fn list_branches(project_id: String) -> Result<Vec<git::BranchInfo>, S
     .map_err(|e| e.to_string())?
 }
 
-/// 拉取后的 ahead/behind，供前端即时刷新同步状态
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AheadBehind {
-    pub ahead: u32,
-    pub behind: u32,
-}
-
 /// git fetch --all --prune：让 ahead/behind 与分支列表反映远端真实状态
 #[tauri::command]
 pub async fn fetch_project(project_id: String) -> Result<(), String> {
@@ -401,12 +388,11 @@ pub async fn fetch_project(project_id: String) -> Result<(), String> {
 
 /// ff-only 拉取某个工作树；非快进时原样返回 git 报错（前端 toast 展示）
 #[tauri::command]
-pub async fn pull_checkout(path: String) -> Result<AheadBehind, String> {
+pub async fn pull_checkout(path: String) -> Result<git::Tracking, String> {
     tokio::task::spawn_blocking(move || {
         let p = Path::new(&path);
         git::pull_ff_only(p)?;
-        let (ahead, behind) = git::ahead_behind(p);
-        Ok(AheadBehind { ahead, behind })
+        Ok(git::tracking_for(p, &git::current_branch(p)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -459,16 +445,15 @@ fn upsert_checkout_meta(sp: &mut StoredProject, path: &str, linked: Option<Linke
 }
 
 fn make_checkout_info(project_id: &str, path: &Path, linked: Option<LinkedWorkItem>) -> CheckoutInfo {
-    let (ahead, behind) = git::ahead_behind(path);
+    let branch = git::current_branch(path);
     CheckoutInfo {
         id: format!("{project_id}::{}", path.to_string_lossy()),
         path: path.to_string_lossy().to_string(),
-        branch: git::current_branch(path),
+        tracking: git::tracking_for(path, &branch),
+        branch,
         is_primary: false,
         is_locked: false,
         linked_work_item: linked,
-        ahead,
-        behind,
     }
 }
 
@@ -525,9 +510,8 @@ pub async fn remove_worktree(
             return Err("主 clone 不能删除，只能移除项目".into());
         }
         if to_trash {
-            if p.exists() {
-                trash::delete(&p).map_err(|e| format!("移入回收站失败: {e}"))?;
-            }
+            removal::check_worktree(&main, &p)?;
+            trash::delete(&p).map_err(|e| format!("移入回收站失败: {e}"))?;
             git::worktree_prune(&main);
         }
         store::update(|st| {
@@ -642,9 +626,29 @@ pub async fn spawn_pr_worktree(state: State<'_, AppState>, project_id: String, n
     Ok(make_checkout_info(&project_id, &path, Some(linked)))
 }
 
+// 弹窗打开后，外部编辑器仍可能切换分支。推送前重新确认目录、来源与目标。
+fn pr_branches(main: &Path, path: &Path, expected: &str, expected_base: &str) -> Result<(String, String), String> {
+    let base = git::default_branch(main);
+    let branch = git::current_branch(path);
+    if branch.is_empty() || branch != expected || base != expected_base || branch == base {
+        return Err("来源或目标分支已变化，或与默认分支相同。请刷新后重试。".into());
+    }
+    let key = store::normalize_path_key(&path.to_string_lossy());
+    if !git::worktree_list(main)?.iter().any(|wt| {
+        store::normalize_path_key(&wt.path.to_string_lossy()) == key
+            && wt.branch.as_deref() == Some(branch.as_str())
+    }) {
+        return Err("工作树已变化，请刷新后重试。".into());
+    }
+    Ok((branch, base))
+}
+
 /// push 当前分支并创建 PR，返回 PR URL
 #[tauri::command]
-pub async fn create_pr(state: State<'_, AppState>, project_id: String, checkout_path: String, title: String, body: String) -> Result<String, String> {
+pub async fn create_pr(
+    state: State<'_, AppState>, project_id: String, checkout_path: String, expected_branch: String,
+    expected_base: String, title: String, body: String,
+) -> Result<String, String> {
     let token = github::ensure_token(&state)?;
     let (identity, main_path) = {
         let st = store::load();
@@ -654,10 +658,7 @@ pub async fn create_pr(state: State<'_, AppState>, project_id: String, checkout_
     let token_for_git = token.clone();
     let (branch, base) = tokio::task::spawn_blocking(move || -> Result<(String, String), String> {
         let path = PathBuf::from(&checkout_path);
-        let branch = git::current_branch(&path);
-        if branch.is_empty() {
-            return Err("当前处于 detached HEAD，无法创建 PR".into());
-        }
+        let (branch, base) = pr_branches(Path::new(&main_path), &path, &expected_branch, &expected_base)?;
         // 使用 `url.<authed>.insteadOf=https://github.com/` 在当次命令内存中重写 GitHub HTTPS 地址：
         // - 保留单一推送目标（不会像 `-c remote.origin.url=...` 那样追加多值远端 URL）；
         // - 仅对 `https://github.com/` 生效（SSH 远端或指向非 GitHub 主机的 pushurl 不会收到 GitHub token）；
@@ -667,11 +668,10 @@ pub async fn create_pr(state: State<'_, AppState>, project_id: String, checkout_
         push_args.extend(["push".into(), "-u".into(), "origin".into(), branch.clone()]);
         let push_refs: Vec<&str> = push_args.iter().map(|s| s.as_str()).collect();
         git::run_in(&path, &push_refs).map_err(|e| git::redact_token(&e, &token_for_git))?;
-        let main = PathBuf::from(&main_path);
-        let base = git::default_branch(&main);
         Ok((branch, base))
     })
     .await
     .map_err(|e| e.to_string())??;
-    github::create_pr_api(&state.http, &token, &identity.owner, &identity.repo, &title, &branch, &base, &body).await
+    github::create_pr_api(&state.http, &token, &identity.owner, &identity.repo, &title, &branch, &base, &body)
+        .await.map_err(|e| format!("分支 {branch} 已推送，创建 PR 失败：{e}"))
 }

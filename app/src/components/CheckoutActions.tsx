@@ -1,10 +1,55 @@
+import {
+	ChevronDown,
+	CircleCheck,
+	CircleDashed,
+	CircleHelp,
+	CircleMinus,
+	CircleX,
+	Ellipsis,
+	GitBranch,
+	SquareTerminal,
+} from "lucide-react";
 import * as api from "../api";
 import { pullCheckout } from "../api-sync";
-import { CI_LABELS, worktreePath } from "../navigation";
+import { CI_LABELS, trackingText, worktreePath } from "../navigation";
 import { useStore } from "../store";
-import type { CheckoutInfo, LinkedWorkItem, Project } from "../types";
+import type {
+	CheckoutInfo,
+	CiStatus,
+	LinkedWorkItem,
+	Project,
+	Tracking,
+} from "../types";
+import IconButton from "./IconButton";
 import { OpenInMenu } from "./OpenInMenu";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuSeparator,
+	DropdownMenuTrigger,
+} from "./ui/dropdown-menu";
 
+export function RunIcon({ status }: { status?: CiStatus }) {
+	if (!status) return null;
+	const Icon =
+		status === "ok"
+			? CircleCheck
+			: status === "fail"
+				? CircleX
+				: status === "run"
+					? CircleDashed
+					: status === "unknown"
+						? CircleHelp
+						: CircleMinus;
+	return (
+		<Icon
+			className={"run-icon " + status}
+			size={18}
+			aria-label={CI_LABELS[status]}
+		/>
+	);
+}
 export function CiBadge({
 	status,
 	compact = false,
@@ -63,15 +108,25 @@ export function LinkBadge({
 		</button>
 	);
 }
-export function abText(ahead: number, behind: number) {
+export function abText(tracking: Tracking) {
 	return (
-		<span className="ab">
-			{ahead > 0 && <span className="up">领先 {ahead}</span>}
-			{behind > 0 && <span className="down">落后 {behind}</span>}
-			{!ahead && !behind && <span>已同步</span>}
+		<span className="ab" title="相对上次获取的上游分支">
+			<span className={tracking.behind ? "down" : tracking.ahead ? "up" : ""}>
+				{trackingText(tracking)}
+			</span>
 		</span>
 	);
 }
+export function canCreatePr(p: Project, c: CheckoutInfo) {
+	return (
+		!!p.providerIdentity &&
+		!!c.branch &&
+		c.branch !== p.defaultBranch &&
+		c.upstream !== "detached" &&
+		c.linkedWorkItem?.type !== "pr"
+	);
+}
+
 export function useCoOps(p: Project) {
 	const { openDialog, refreshProjects, toast } = useStore();
 	return {
@@ -107,12 +162,24 @@ export function useCoOps(p: Project) {
 				toast(String(e));
 			}
 		},
-		createPr: (c: CheckoutInfo) =>
+		createPr: (c: CheckoutInfo) => {
+			const { statusMaps, statusErrors } = useStore.getState();
+			const count = !statusErrors[c.id]
+				? statusMaps[c.id]?.changes.length
+				: undefined;
 			openDialog({
 				kind: "prompt",
 				title: "创建 Pull Request",
-				message: c.branch + " → 仓库默认分支",
-				okText: "创建 PR",
+				message: [
+					`${p.providerIdentity?.owner}/${p.name} · ${c.branch} → ${p.defaultBranch}`,
+					"将推送到 origin，再创建 PR。未提交的改动不会包含在内。",
+					count ? `当前有 ${count} 个文件尚未提交。` : "",
+				]
+					.filter(Boolean)
+					.join("\n"),
+				okText: "推送并创建 PR",
+				validate: (_, values) =>
+					values.title.trim() ? null : "请填写 PR 标题",
 				fields: [
 					{
 						name: "title",
@@ -134,17 +201,57 @@ export function useCoOps(p: Project) {
 					const url = await api.createPr(
 						p.id,
 						c.path,
+						c.branch,
+						p.defaultBranch,
 						values.title.trim(),
 						values.body,
 					);
 					toast("PR 已创建：" + url);
-					useStore.getState().setTab("Pull Requests");
+					const state = useStore.getState();
+					state.setTab("Pull Requests");
+					const number = Number(url.match(/\/pull\/(\d+)/)?.[1]);
+					if (number) state.setWorkItemFocus({ pid: p.id, type: "pr", number });
+					void state.refreshProjects();
 				},
-			}),
+			});
+		},
 	};
+}
+export function CheckoutSwitcher({ p, c }: { p: Project; c: CheckoutInfo }) {
+	const setSel = useStore((s) => s.setSel);
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger
+				className="checkout-switcher"
+				aria-label={"切换工作树，当前 " + c.branch}
+				title={c.branch}
+			>
+				<GitBranch size={18} aria-hidden />
+				<span>{c.branch}</span>
+				<ChevronDown size={16} aria-hidden />
+			</DropdownMenuTrigger>
+			<DropdownMenuContent>
+				{p.checkouts.map((co) => (
+					<DropdownMenuItem
+						key={co.id}
+						onSelect={() => setSel({ kind: "checkout", cid: co.id })}
+					>
+						{co.branch}
+						{co.id === c.id ? " · 当前" : co.isPrimary ? " · 主工作区" : ""}
+					</DropdownMenuItem>
+				))}
+				<DropdownMenuSeparator />
+				<DropdownMenuItem onSelect={() => newWorktree(p)}>
+					新建工作树
+				</DropdownMenuItem>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
 }
 export function CheckoutActions({ p, c }: { p: Project; c: CheckoutInfo }) {
 	const ops = useCoOps(p);
+	const toast = useStore((s) => s.toast);
+	const setTab = useStore((s) => s.setTab);
 	return (
 		<div className="checkout-actions">
 			{c.behind > 0 && (
@@ -157,6 +264,7 @@ export function CheckoutActions({ p, c }: { p: Project; c: CheckoutInfo }) {
 				</button>
 			)}
 			<OpenInMenu
+				quickEditor
 				key={c.path}
 				path={c.path}
 				githubUrl={
@@ -165,33 +273,53 @@ export function CheckoutActions({ p, c }: { p: Project; c: CheckoutInfo }) {
 						: undefined
 				}
 			/>
-			{!c.isPrimary && (
-				<details className="more-menu">
-					<summary className="btn" aria-label={"更多工作树操作：" + c.branch}>
-						更多
-					</summary>
-					<div
-						className="more-popover"
-						onClick={(e) =>
-							e.currentTarget.closest("details")?.removeAttribute("open")
+			<IconButton
+				icon={SquareTerminal}
+				label="在终端打开"
+				onClick={() =>
+					api.openInTerminal(c.path).catch((e) => toast(String(e)))
+				}
+			/>
+			<DropdownMenu>
+				<DropdownMenuTrigger
+					className="icon-button checkout-more"
+					aria-label={"更多工作树操作：" + c.branch}
+				>
+					<Ellipsis size={19} aria-hidden />
+				</DropdownMenuTrigger>
+				<DropdownMenuContent>
+					<DropdownMenuItem onSelect={() => setTab("Worktrees & Branches")}>
+						管理工作树与分支
+					</DropdownMenuItem>
+					<DropdownMenuItem
+						onSelect={() =>
+							api.revealInExplorer(c.path).catch((e) => toast(String(e)))
 						}
 					>
-						{p.providerIdentity && (
-							<button onClick={() => ops.createPr(c)}>创建 PR</button>
-						)}
-						<button onClick={() => ops.lock(c)}>
-							{c.isLocked ? "解锁工作树" : "锁定工作树"}
-						</button>
-						<button
-							className="danger-text"
-							disabled={c.isLocked}
-							onClick={() => ops.del(c)}
-						>
-							删除工作树…
-						</button>
-					</div>
-				</details>
-			)}
+						在文件管理器显示
+					</DropdownMenuItem>
+					{canCreatePr(p, c) && (
+						<DropdownMenuItem onSelect={() => ops.createPr(c)}>
+							推送并创建 PR
+						</DropdownMenuItem>
+					)}
+					{!c.isPrimary && (
+						<>
+							<DropdownMenuSeparator />
+							<DropdownMenuItem onSelect={() => ops.lock(c)}>
+								{c.isLocked ? "解锁工作树" : "锁定工作树"}
+							</DropdownMenuItem>
+							<DropdownMenuItem
+								className="danger-text"
+								disabled={c.isLocked}
+								onSelect={() => ops.del(c)}
+							>
+								删除工作树…
+							</DropdownMenuItem>
+						</>
+					)}
+				</DropdownMenuContent>
+			</DropdownMenu>
 		</div>
 	);
 }
@@ -224,7 +352,7 @@ export function newWorktree(p: Project) {
 			);
 			await state.refreshProjects();
 			state.setSel({ kind: "checkout", cid: co.id });
-			state.setTab("Worktrees & Branches");
+			state.setTab("Overview");
 			state.setView("projects");
 			state.toast("工作树已创建：" + co.branch);
 		},

@@ -144,6 +144,8 @@ pub fn run() {
             projects::clone_repo,
             projects::add_existing_project,
             projects::list_projects,
+            github::project_overview,
+            projects::project_removal_preview,
             projects::remove_project,
             // worktree / 分支
             projects::list_branches,
@@ -158,6 +160,8 @@ pub fn run() {
             fsx::read_dir,
             fsx::read_file_preview,
             fsx::checkout_status,
+            fsx::checkout_commits,
+            fsx::search_checkout_files,
             fsx::allow_asset_scope,
             fsx::trash_path,
             launch::open_in_editor,
